@@ -1,0 +1,36 @@
+Need for Speed Classics PS1 for Mac
+Copyright (C) 2026 Oleksandr Kostenko and contributors
+
+This program is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License as
+published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version
+(GPL-3.0-or-later). The full text of version 3 is in COPYING. It is distributed in the hope that it will be useful, but
+WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU
+General Public License for more details.
+
+The game's program is turned into C by this project's own recompiler, psxrecomp (recomp/psxrecomp.py), written for this
+project; it is not related to the project of the same name under another licence, and none of that project's code is used.
+The PlayStation's hardware comes from the work of others. Beetle PSX (https://github.com/libretro/beetle-psx-libretro, the
+libretro fork of the Mednafen PSX module by the Mednafen Team, GPL-2.0-or-later) gives the GPU with its software renderer,
+SPU, CD-ROM, MDEC, GTE, timers, DMA, pads and memory cards (thirdparty/beetle-psx, with threads and file streams from
+libretro-common by the RetroArch team, MIT). SwanStation (https://github.com/libretro/swanstation, the libretro fork of
+DuckStation from before its licence change, GPL-3.0, with Vulkan helpers from Dolphin, GPL-2.0-or-later, PGXP by iCatButler,
+GPL-2.0-or-later, and dimensional_array.h from ScaleFish by BreadFish64, MIT) gives the hardware renderer
+(thirdparty/swanstation). The high-level BIOS, which needs no Sony BIOS image, is adapted from psxbios.c of PCSX-ReARMed
+(https://github.com/notaz/pcsx_rearmed) by Ryan Schultz, the PCSX-df and PCSX teams, gameblabla, dmitrysmagin and senquack,
+GPL-2.0-or-later (runtime/bios/psx_bios.c). The runtime around them (the CPU side, the host, the window, input and sound on
+SDL3 by Sam Lantinga and contributors, Zlib, and the picture on Vulkan through MoltenVK by the Khronos Group, Apache-2.0) is
+written for this project. Their files keep their authorship and their licences (LICENSES/). thirdparty/ holds their
+trees as imported, with the changes listed in docs/upstream-patches/ (marked in the files with nfs-classics: comments or
+#ifdef NFSC_SWAN); the development history was squashed into the 0.1.0 commit. Anyone reusing this project's code: keep this credit, and the links to their projects, with it.
+
+The installer model (a kit that builds the game on the player's Mac from their own disc), the kit, build and icon scripts
+adapt those of NFSU2Deadware by LeoDeadware (https://github.com/LeoDeadware/NFSU2Deadware, MIT,
+LICENSES/MIT-NFSU2Deadware.txt). The settings menu follows the design of SpeedBreaker's by project(u) (GPL-3.0-or-later) and
+draws with Dear ImGui (MIT, LICENSES/MIT-imgui.txt) in Roboto Medium (Apache-2.0, LICENSES/Apache-2.0-Roboto.txt).
+Third-party libraries: THIRD_PARTY_NOTICES.md.
+
+No game code or data is part of this project or its releases: the game is built on the player's Mac from their own disc image
+of the PlayStation game. Need for Speed, the game titles and Electronic Arts are trademarks of Electronic Arts Inc.; Porsche
+is a trademark of Dr. Ing. h.c. F. Porsche AG; PlayStation is a trademark of Sony Interactive Entertainment. This is an
+unofficial fan project, not affiliated with or endorsed by Electronic Arts, Porsche, Sony Interactive Entertainment or the
+games' other developers or publishers.

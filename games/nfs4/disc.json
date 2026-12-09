@@ -1,0 +1,24 @@
+{
+  "title": "Need for Speed High Stakes (PS1)",
+  "full_title": "Need for Speed: High Stakes (PS1)",
+  "serial": "SLUS-00826",
+  "edition": "USA (SLUS-00826)",
+  "boot_name": "SLUS_008.26",
+  "boot_sha1": "a2af9e9389d49ecffb20021857f295019bcfc73c",
+  "exe_name": "NFS4.EXE",
+  "exe_sha1": "a5e2f0c5c4a630dc627509ed541907e9cd97c3a9",
+  "overlays": {
+    "FRONT.BIN": "db9f8467d12000b49197a37cf6df7df68e0eff52"
+  },
+  "other_boot": [],
+  "icon": {
+    "file": "ZZZFE.VIV",
+    "member": "ztitle.psh",
+    "image": "back",
+    "crop": [
+      128,
+      0,
+      256
+    ]
+  }
+}

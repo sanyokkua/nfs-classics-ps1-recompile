@@ -1,0 +1,45 @@
+{
+  "$schema": "https://recomp.fyi/schema/v1.json",
+  "game": "Need for Speed: Porsche Unleashed (PS1, 2000)",
+  "system": "PlayStation",
+  "type": "recomp",
+  "original": {
+    "region": "USA",
+    "serial": "SLUS-01104",
+    "sha1": "5fdbfe88b9ece70c11db970e7bf78b2d1a8f3912"
+  },
+  "project": "Need for Speed Classics PS1 for Mac",
+  "status": "playable",
+  "targets": [
+    "macOS"
+  ],
+  "toolchain": "Own MIPS R3000A to C recompiler (recomp/psxrecomp.py)",
+  "approach": "Static recompilation of the PlayStation's MIPS R3000A program to C, with a runtime for the console's hardware (Beetle PSX, SwanStation Vulkan renderer on MoltenVK)",
+  "started": "2026-12-04",
+  "maintainers": [
+    {
+      "name": "sanyokkua",
+      "link": "https://github.com/sanyokkua"
+    }
+  ],
+  "links": [
+    {
+      "label": "Releases",
+      "url": "https://github.com/sanyokkua/nfs-classics-ps1-recompile/releases"
+    },
+    {
+      "label": "Porting kit",
+      "url": "https://github.com/sanyokkua/porting-kit"
+    }
+  ],
+  "tags": [
+    "need-for-speed",
+    "racing",
+    "playstation",
+    "ps1",
+    "macos",
+    "apple-silicon",
+    "static-recompilation"
+  ],
+  "notes": "macOS on Apple Silicon, USA disc only. Played by the owner at the Original frame rate; 60 and 120 fps are experimental (pacing can be uneven). Small visual problems; at 120 fps it often drops to about 80 pictures a second."
+}

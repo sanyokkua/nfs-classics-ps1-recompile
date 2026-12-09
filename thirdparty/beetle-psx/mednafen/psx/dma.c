@@ -1,0 +1,897 @@
+/* Mednafen - Multi-system Emulator
+ *
+ * This program is free software; you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program; if not, write to the Free Software
+ * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
+ */
+
+#include <stdint.h>
+
+#include "../mednafen-types.h"
+#include "../state.h"
+#include "../state_helpers.h"
+
+#include <retro_miscellaneous.h>
+
+#include "psx_events.h"
+#include "../../osd_message.h"
+#include "psx_mem.h"
+#include "irq.h"
+#include "cpu.h"
+#include "cdc.h"
+#include "spu.h"
+#include "mdec.h"
+#include "gpu.h"
+#include "dma.h"
+
+/* Notes:
+
+ Channel 4(SPU):
+	Write:
+		Doesn't seem to work properly with CHCR=0x01000001
+		Hung when CHCR=0x11000601
+
+ Channel 6:
+	DMA hangs if D28 of CHCR is 0?
+	D1 did not have an apparent effect.
+
+*/
+
+enum
+{
+   CH_MDEC_IN  = 0,
+   CH_MDEC_OUT = 1,
+   CH_GPU      = 2,
+   CH_CDC      = 3,
+   CH_SPU      = 4,
+   CH_FIVE     = 5,
+   CH_OT       = 6
+};
+
+extern int32_t EventCycles;
+static int32_t DMACycleCounter;
+
+static uint32_t DMAControl;         /* DMA control register */
+static uint32_t DMAIntControl;
+static uint8_t DMAIntStatus;
+static bool IRQOut;                 /* IRQ enable for individual channels */
+
+typedef struct
+{
+   uint32_t BaseAddr;
+   uint32_t BlockControl;
+   uint32_t ChanControl;
+
+   uint32_t CurAddr;
+   uint16_t WordCounter; 
+
+   int32_t ClockCounter;
+} Channel;
+
+static Channel DMACH[7];
+static int32_t lastts;
+
+/* Idle scheduling, see GPU.idle_* in gpu.h: while no channel is started
+ * or mid-block, the MDEC is blocked on its FIFOs and the GPU's event is
+ * virtual, nothing a DMA update does changes anything but its own
+ * exact-over-any-span counters, so the event goes virtual. It comes
+ * back whenever the GPU's does, or when a write gives DMA or the MDEC
+ * work. Not saved: a loaded state re-phases through ForceEventUpdates(). */
+static bool idle_virtual;
+static bool idle_write_seen;
+static uint8_t idle_streak;
+
+static INLINE int32_t CalcNextEvent(int32_t next_event);
+
+static INLINE void RecalcIRQOut(void)
+{
+   bool irqo = (bool)DMAIntStatus;
+   irqo &= (DMAIntControl >> 23) & 1;
+
+   irqo |= (DMAIntControl >> 15) & 1;
+
+   IRQOut = irqo;
+   IRQ_Assert(IRQ_DMA, irqo);
+}
+
+void DMA_ResetTS(void)
+{
+   lastts = 0;
+}
+
+void DMA_NoteActivity(void)
+{
+   idle_write_seen = true;
+}
+
+static INLINE bool DMA_ChannelsIdle(void)
+{
+   unsigned ch;
+
+   for(ch = 0; ch < 7; ch++)
+   {
+      /* Started, or stopped mid-block (the forced-stop kludge keeps
+       * transferring the current block). */
+      if((DMACH[ch].ChanControl & (1U << 24)) || DMACH[ch].WordCounter)
+         return false;
+   }
+
+   return true;
+}
+
+/* DMA's own per-span bookkeeping: the device clock counter and the
+ * channel and MDEC clock budgets, all of which saturate or wrap the
+ * same way over one long span as over many short ones. */
+static INLINE void DMA_AdvanceCounters(const int32_t timestamp)
+{
+   int32_t clocks = timestamp - lastts;
+   unsigned ch;
+
+   overclock_cpu_to_device(&clocks);
+   lastts = timestamp;
+
+   MDEC_Run(clocks);
+
+   for(ch = 0; ch < 7; ch++)
+   {
+      DMACH[ch].ClockCounter += clocks;
+      if(DMACH[ch].ClockCounter > 0)
+         DMACH[ch].ClockCounter = 0;
+   }
+
+   DMACycleCounter -= clocks;
+   while(DMACycleCounter <= 0)
+      DMACycleCounter += EventCycles;
+}
+
+int32_t DMA_VirtualAdvance(const int32_t event_time)
+{
+   DMA_AdvanceCounters(event_time);
+
+   return (event_time + CalcNextEvent(0x10000000));
+}
+
+void DMA_WakeVirtual(void)
+{
+   if(!idle_virtual)
+      return;
+
+   /* The regular cadence updated the GPU at every DMA point it ran. */
+   GPU_UpdatePassive(lastts);
+
+   idle_virtual = false;
+   PSX_EventVirtual(PSX_EVENT_DMA, false);
+}
+
+void DMA_Power(void)
+{
+   lastts = 0;
+   idle_virtual = false;
+   idle_write_seen = false;
+   idle_streak = 0;
+
+   memset(DMACH, 0, sizeof(DMACH));
+
+   DMACycleCounter = EventCycles;
+
+   DMAControl = 0;
+   DMAIntControl = 0;
+   DMAIntStatus = 0;
+   RecalcIRQOut();
+}
+
+static INLINE bool ChCan(const unsigned ch, const uint32_t CRModeCache)
+{
+   switch(ch)
+   {
+      case CH_MDEC_IN:
+         return(MDEC_DMACanWrite());
+      case CH_MDEC_OUT:
+         return(MDEC_DMACanRead());
+      case CH_GPU: 
+         if(CRModeCache & 0x1)
+            return(GPU_DMACanWrite());
+      case CH_CDC:
+      case CH_SPU:
+         return(true);
+      case CH_FIVE:
+         return(false);
+      case CH_OT:
+         return((bool)(DMACH[ch].ChanControl & (1U << 28)));
+   }
+
+   /* should not happen */
+   return false;
+}
+
+/* nfs-classics: DMA_GpuListStart, called when a GPU linked-list transfer starts (hw_set_gpu_list_hook) */
+void (*DMA_GpuListStart)(uint32_t madr) = NULL;
+
+static void RecalcHalt(void)
+{
+   bool Halt    = false;
+   unsigned ch  = 0;
+   unsigned tmp = 0;
+
+   for(ch = 0; ch < 7; ch++)
+   {
+      if(DMACH[ch].ChanControl & (1U << 24))
+      {
+         if(!(DMACH[ch].ChanControl & (7U << 8)))
+         {
+            if(DMACH[ch].WordCounter > 0)
+            {
+               Halt = true;
+               break;
+            }
+         }
+      }
+   }
+
+#if 0
+   if((DMACH[0].WordCounter || (DMACH[0].ChanControl & (1 << 24))) && (DMACH[0].ChanControl & 0x200) /*&& MDEC_DMACanWrite()*/)
+      Halt = true;
+
+   if((DMACH[1].WordCounter || (DMACH[1].ChanControl & (1 << 24))) && (DMACH[1].ChanControl & 0x200) && (DMACH[1].WordCounter || MDEC_DMACanRead()))
+      Halt = true;
+
+   if((DMACH[2].WordCounter || (DMACH[2].ChanControl & (1 << 24))) && (DMACH[2].ChanControl & 0x200) && ((DMACH[2].ChanControl & 0x1) && (DMACH[2].WordCounter || GPU_DMACanWrite())))
+      Halt = true;
+
+   if((DMACH[3].WordCounter || (DMACH[3].ChanControl & (1 << 24))) && !(DMACH[3].ChanControl & 0x100))
+      Halt = true;
+
+   if(DMACH[6].WordCounter || (DMACH[6].ChanControl & (1 << 24)))
+      Halt = true;
+#endif
+
+   if((DMACH[CH_GPU].ChanControl & (1U << 24)) &&
+      (DMACH[CH_GPU].ChanControl & 0x701) == 0x201 &&
+      (DMACH[CH_GPU].WordCounter || GPU_DMACanWrite()))
+      Halt = true;
+
+   if(!Halt && (DMACH[2].ChanControl & (1U << 24)) && ((DMACH[2].ChanControl & 0x700) == 0x200) && ChCan(2, DMACH[2].ChanControl))
+   {
+      tmp = DMACH[2].BlockControl & 0xFFFF;
+
+      if(tmp > 0)
+         tmp--;
+   }
+
+   PSX_SetDMACycleSteal(tmp);
+
+   CPU_SetHalt(Halt);
+}
+
+
+static INLINE void ChRW(const unsigned ch, const uint32_t CRModeCache, const uint32_t addr, uint32_t *V, uint32_t *offset)
+{
+   unsigned extra_cyc_overhead = 0;
+
+   switch(ch)
+   {
+      case CH_MDEC_IN:
+         if(CRModeCache & 0x1)
+            MDEC_DMAWrite(*V);
+         else
+            *V = 0;
+         break;
+
+      case CH_MDEC_OUT:
+         if(!(CRModeCache & 0x1))
+            *V = MDEC_DMARead(offset);
+         break;
+
+      case CH_GPU:
+         if(CRModeCache & 0x1)
+            GPU_WriteDMA(*V, addr);
+         else
+            *V = GPU_ReadDMA();
+         break;
+
+      case CH_CDC:
+         /* 0x1f801018 affects CDC DMA timing. */
+#if 0
+         if(CRModeCache & 0x100)		/* For CDC DMA(at least): When this bit is set, DMA controller doesn't appear to hog the (RAM?) bus. */
+         {
+            if(CRModeCache & 0x00400000)	/* For CDC DMA(at least): When this bit is set, DMA controller appears to get even less bus time(or has a lower priority?) */
+            {
+               DMACH[ch].ClockCounter -= 44 * 20 / 12;
+            }
+            else
+            {
+               DMACH[ch].ClockCounter -= 29 * 20 / 12;
+            }
+         }
+         else
+         {
+            DMACH[ch].ClockCounter -= 23 * 20 / 12; /* (23 + 1) = 24.  (Though closer to 24.5 or 24.4 on average per tests on a PS1) */
+         }
+#endif
+         if(!(CRModeCache & 0x1))
+         {
+            extra_cyc_overhead = 8;	/* FIXME: Test. */
+            *V = CDC_DMARead();		/* Note: Legend of Mana's opening movie is sensitive to DMA timing, including CDC. */
+         }
+         break;
+
+      case CH_SPU:
+         /* 0x1f801014 affects SPU DMA timing.
+          * Wild conjecture about 0x1f801014:
+          *
+          *  & 0x0000000F
+          *  & 0x000001E0  --- Used if (& 0x20000000) == 0?
+          *  & 0x00001000  --- Double total bus cycle time if value == 0?
+          *  & 0x0f000000  --- (value << 1) 33MHz cycles, bus cycle extension(added to 4?)?
+          *  & 0x20000000  ---
+          *
+          *
+          * TODO?: SPU DMA will "complete" much faster if there's a mismatch between the CHCR read/write mode bit and the SPU control register DMA mode.
+          *
+          *
+          * Investigate: SPU DMA doesn't seem to work right if the value written to 0x1F801DAA doesn't have the upper bit set to 1(0x8000) on a PS1. */
+
+         extra_cyc_overhead = 47;	/* Should be closer to 69, average, but actual timing is...complicated. */
+
+         if(CRModeCache & 0x1)
+            SPU_WriteDMA(*V);
+         else
+            *V = SPU_ReadDMA();
+         break;
+
+      case CH_FIVE:
+         if(!(CRModeCache & 0x1))
+            *V = 0;
+         break;
+
+      case CH_OT:
+         if(DMACH[ch].WordCounter == 1)
+            *V = 0xFFFFFF;
+         else
+            *V = (DMACH[ch].CurAddr - 4) & 0x1FFFFF;
+         break;
+   }
+
+   /* GROSS APPROXIMATION, shoehorning multiple effects together, TODO separate(especially SPU and CDC) */
+   {
+      int32_t _crm = (CRModeCache & 0x100) ? 7 : 0;
+      DMACH[ch].ClockCounter -= (extra_cyc_overhead > _crm) ? extra_cyc_overhead : _crm;
+   }
+}
+
+static INLINE void RunChannel(int32_t timestamp, int32_t clocks, int ch)
+{
+#ifdef HAVE_LIGHTREC
+   uint32_t inv_min = 0, inv_max = 0, inv_count = 0;
+#endif
+   /* Mask out the bits that the DMA controller will modify during the course of operation. */
+   uint32_t CRModeCache = DMACH[ch].ChanControl &~(0x11 << 24);
+   uint32_t crmodecache = CRModeCache;
+
+   switch(ch)
+   {
+      case 0:
+         if(MDFN_LIKELY(CRModeCache == 0x00000201))
+            crmodecache = 0x00000201;
+         break;
+      case 1:
+         if(MDFN_LIKELY(CRModeCache == 0x00000200))
+            crmodecache = 0x00000200;
+         break;
+      case 2:
+         switch (CRModeCache)
+         {
+            case 0x00000401:
+            case 0x00000201:
+            case 0x00000200:
+               crmodecache = CRModeCache;
+               break;
+         }
+         if(CRModeCache & 0x1)
+            GPU_WakeFromIdle(false);  /* no-op unless the event is virtual */
+         break;
+      case 3:
+         switch (CRModeCache)
+         {
+            case 0x00000000:
+            case 0x00000100:
+               crmodecache = CRModeCache;
+               break;
+         }
+         break;
+      case 4:
+         switch (CRModeCache)
+         {
+            case 0x00000201:
+            case 0x00000200:
+               crmodecache = CRModeCache;
+               break;
+         }
+         break;
+      case 6:
+         if(MDFN_LIKELY(CRModeCache == 0x00000002))
+            crmodecache = 0x00000002;
+         break;
+   }
+
+   /*
+    * Remember to handle an end condition on the same iteration of the while(DMACH[ch].ClockCounter > 0) loop that caused it,
+    * otherwise RecalcHalt() might take the CPU out of a halted state before the end-of-DMA is signaled(especially a problem considering our largeish
+    * DMA update timing granularity). */
+   if (ch >= 0 && ch <= 6)
+   {
+      CRModeCache = crmodecache;
+      DMACH[ch].ClockCounter += clocks;
+
+      while(MDFN_LIKELY(DMACH[ch].ClockCounter > 0))
+      {
+         if(DMACH[ch].WordCounter == 0)	/* Begin WordCounter reload. */
+         {
+            if(!(DMACH[ch].ChanControl & (1 << 24)))	/* Needed for the forced-DMA-stop kludge(see DMA_Write()). */
+               break;
+
+            if(!ChCan(ch, CRModeCache))
+               break;
+
+            DMACH[ch].CurAddr = DMACH[ch].BaseAddr;
+
+            if(CRModeCache & (1U << 10))
+            {
+               uint32_t header;
+
+               /* An initial MADR equal to the linked-list end marker
+                * means the list is empty: the hardware sees the end
+                * marker and completes the transfer without fetching a
+                * header from it.  (Games hit this by passing a
+                * terminator value as the list head, e.g. DrawOTag on
+                * an empty table.)  Without this check the end marker
+                * falls through to the bus-error path below, which
+                * latches DICR bit15 and holds the DMA IRQ line high
+                * permanently, silently killing every future DMA
+                * completion interrupt.  In-walk end markers never get
+                * here; they're caught by the channel-end check after
+                * each block. */
+               if(MDFN_UNLIKELY(DMACH[ch].CurAddr == 0xFFFFFF))
+               {
+                  DMACH[ch].ChanControl &= ~(0x11 << 24);
+                  if(DMAIntControl & (1U << (16 + ch)))
+                  {
+                     DMAIntStatus |= 1U << ch;
+                     RecalcIRQOut();
+                  }
+                  break;
+               }
+
+               if(MDFN_UNLIKELY(DMACH[ch].CurAddr & 0x800000))
+               {
+                  DMACH[ch].ChanControl &= ~(0x11 << 24);
+                  DMAIntControl |= 0x8000;
+                  RecalcIRQOut();
+                  break;
+               }
+
+               header = MASMEM_ReadU32(MainRAM, DMACH[ch].CurAddr & 0x1FFFFC);
+               DMACH[ch].CurAddr = (DMACH[ch].CurAddr + 4) & 0xFFFFFF;
+
+               DMACH[ch].WordCounter = header >> 24;
+               DMACH[ch].BaseAddr = header & 0xFFFFFF;
+
+               if(DMACH[ch].WordCounter)
+                  DMACH[ch].ClockCounter -= 15;
+               else
+                  DMACH[ch].ClockCounter -= 10;
+
+               /* 3 cheers for gluten-free spaghetticode(necessary because the
+                * newly-loaded WordCounter might be 0, and we actually want 0 to
+                * mean 0 and not 65536 in this context)! */
+               goto SkipPayloadStuff;
+            }
+            else
+            {
+               DMACH[ch].WordCounter = DMACH[ch].BlockControl & 0xFFFF;
+
+               if(CRModeCache & (1U << 9))
+               {
+                  if(ch == 2)	/* Technically should apply to all channels, but since we don't implement CPU read penalties for channels other than 2 yet, it's like this to avoid making DMA longer than what games can handle. */
+                     DMACH[ch].ClockCounter -= 7;
+
+                  DMACH[ch].BlockControl = (DMACH[ch].BlockControl & 0xFFFF) | ((DMACH[ch].BlockControl - (1U << 16)) & 0xFFFF0000);
+               }
+            }
+         }	/* End WordCounter reload. */
+         else if(CRModeCache & 0x100) /* BLARGH BLARGH FISHWHALE */
+         {
+            DMACH[ch].CurAddr = DMACH[ch].BaseAddr;
+            DMACH[ch].WordCounter = DMACH[ch].BlockControl & 0xFFFF;
+         }
+
+         /* Do the payload read/write */
+         {
+            uint32_t vtmp;
+            uint32_t voffs = 0;
+
+            if(MDFN_UNLIKELY(DMACH[ch].CurAddr & 0x800000))
+            {
+               DMACH[ch].ChanControl &= ~(0x11 << 24);
+               DMAIntControl |= 0x8000;
+               RecalcIRQOut();
+               break;
+            }
+
+            if(CRModeCache & 0x1)
+               vtmp = MASMEM_ReadU32(MainRAM, DMACH[ch].CurAddr & 0x1FFFFC);
+
+			/*iCB: Pass address of memory for GPU */
+            ChRW(ch, CRModeCache, DMACH[ch].CurAddr, &vtmp, &voffs);
+
+            if(!(CRModeCache & 0x1))
+            {
+               uint32_t waddr = (DMACH[ch].CurAddr + (voffs << 2)) & 0x1FFFFC;
+               MASMEM_WriteU32(MainRAM, waddr, vtmp);
+#ifdef HAVE_LIGHTREC
+               if(!inv_count)
+               {
+                  inv_min = waddr;
+                  inv_max = waddr;
+               }
+               else
+               {
+                  if(waddr < inv_min)
+                     inv_min = waddr;
+                  if(waddr > inv_max)
+                     inv_max = waddr;
+               }
+               inv_count++;
+#endif
+            }
+         }
+
+         if(CRModeCache & 0x2)
+            DMACH[ch].CurAddr = (DMACH[ch].CurAddr - 4) & 0xFFFFFF;
+         else
+            DMACH[ch].CurAddr = (DMACH[ch].CurAddr + 4) & 0xFFFFFF;
+
+         DMACH[ch].WordCounter--;
+         DMACH[ch].ClockCounter--;
+
+SkipPayloadStuff: ;
+
+                  if(CRModeCache & 0x100) /* BLARGH BLARGH WHALEFISH */
+                  {
+                     DMACH[ch].BaseAddr = DMACH[ch].CurAddr;
+                     DMACH[ch].BlockControl = (DMACH[ch].BlockControl & 0xFFFF0000) | DMACH[ch].WordCounter;
+                  }
+
+                  /*
+                   * Handle channel end condition:
+                   * */
+                  if(DMACH[ch].WordCounter == 0)
+                  {
+                     bool ChannelEndTC = false;
+
+                     if(!(DMACH[ch].ChanControl & (1 << 24)))	/* Needed for the forced-DMA-stop kludge(see DMA_Write()). */
+                        break;
+
+                     switch((CRModeCache >> 9) & 0x3)
+                     {
+                        case 0x0:
+                           ChannelEndTC = true;
+                           break;
+
+                        case 0x1:
+                           DMACH[ch].BaseAddr = DMACH[ch].CurAddr;
+                           if((DMACH[ch].BlockControl >> 16) == 0)
+                              ChannelEndTC = true;
+                           break;
+
+                        case 0x2:
+                        case 0x3:	/* Not sure about 0x3. */
+                           if(DMACH[ch].BaseAddr == 0xFFFFFF)
+                              ChannelEndTC = true;
+                           break;
+                     }
+
+                     if(ChannelEndTC)
+                     {
+                        DMACH[ch].ChanControl &= ~(0x11 << 24);
+                        if(DMAIntControl & (1U << (16 + ch)))
+                        {
+                           DMAIntStatus |= 1U << ch;
+                           RecalcIRQOut();
+                        }
+                        break;
+                     }
+                  }
+      }
+
+      if(DMACH[ch].ClockCounter > 0)
+         DMACH[ch].ClockCounter = 0;
+   }
+
+#ifdef HAVE_LIGHTREC
+   /* Invalidate the whole written range in one call once the transfer
+    * slice is done. Doing it per-word leaves a window where a block
+    * overlapping the range can be fetched and re-validated against
+    * half-written code, and per-word invalidation never clears the
+    * entry-point LUT slot of blocks that start before the written
+    * range. */
+   if(inv_count)
+      CPU_LightrecClear(inv_min, ((inv_max - inv_min) >> 2) + 1);
+#endif
+}
+
+static INLINE int32_t CalcNextEvent(int32_t next_event)
+{
+   if(DMACycleCounter < next_event)
+      next_event = DMACycleCounter;
+
+   overclock_device_to_cpu(&next_event);
+
+   return(next_event);
+}
+
+static int32_t DMA_UpdateInt(const int32_t timestamp, bool from_event)
+{
+   int32_t clocks, i;
+   /*   uint32_t dc = (DMAControl >> (ch * 4)) & 0xF; */
+   clocks = timestamp - lastts;
+
+   overclock_cpu_to_device(&clocks);
+
+   lastts = timestamp;
+
+   GPU_UpdatePassive(timestamp);
+   MDEC_Run(clocks);
+
+   for (i = 0; i < 7; i++)
+      RunChannel(timestamp, clocks, i);
+
+   DMACycleCounter -= clocks;
+   while(DMACycleCounter <= 0)
+      DMACycleCounter += EventCycles;
+
+   RecalcHalt();
+
+   if(from_event)
+   {
+      if(idle_write_seen)
+      {
+         idle_write_seen = false;
+         idle_streak = 0;
+      }
+      else if(idle_streak < 2)
+         idle_streak++;
+
+      if(idle_virtual)
+      {
+         /* A real update while the event was virtual (ForceEventUpdates
+          * at a frame edge or a state load): real from here. */
+         idle_virtual = false;
+         PSX_EventVirtual(PSX_EVENT_DMA, false);
+      }
+
+      if(idle_streak >= 2 && GPU_EventVirtual() && DMA_ChannelsIdle()
+         && MDEC_IsBlocked())
+      {
+         idle_virtual = true;
+         PSX_EventVirtual(PSX_EVENT_DMA, true);
+      }
+   }
+
+   return (timestamp + CalcNextEvent(0x10000000));
+}
+
+int32_t DMA_Update(const int32_t timestamp)
+{
+   return DMA_UpdateInt(timestamp, true);
+}
+
+void DMA_Write(const int32_t timestamp, uint32_t A, uint32_t V)
+{
+   bool will_set_event = false;
+   int ch = (A & 0x7F) >> 4;
+
+   /* FIXME if we ever have "accurate" bus emulation */
+   V <<= (A & 3) * 8;
+
+   DMA_NoteActivity();
+   if(PSX_AnyEventVirtual())
+      PSX_WakeVirtual(true);
+
+   DMA_UpdateInt(timestamp, false);
+
+   switch(A & 0xC)
+   {
+      case 0x0:
+         if (ch == 7)
+         {
+            DMAControl = V;
+            RecalcHalt();
+         }
+         else
+         {
+            DMACH[ch].BaseAddr = V & 0xFFFFFF;
+            will_set_event = true;
+         }
+         break;
+
+      case 0x4: 
+         if (ch == 7)
+         {
+            DMAIntControl = V & 0x00ff803f;
+            DMAIntStatus &= ~(V >> 24);
+
+            RecalcIRQOut();
+         }
+         else
+         {
+            DMACH[ch].BlockControl = V;
+            will_set_event = true;
+         }
+         break;
+      case 0xC:
+      case 0x8: 
+         if (ch != 7)
+         {
+            uint32_t OldCC = DMACH[ch].ChanControl;
+
+            /*printf("CHCR: %u, %08x --- 0x%08x\n", ch, V, DMACH[ch].BlockControl);
+             *
+             * Kludge for DMA timing granularity and other issues.  Needs to occur before setting all bits of ChanControl to the new value, to accommodate the
+             * case of a game cancelling DMA and changing the type of DMA(read/write, etc.) at the same time.
+             * */
+            /* A restart (1->1) is the same granularity artifact as a stop:
+             * on hardware the previous transfer finished long before the CPU
+             * could reach CHCR again, so the block still in flight is drained
+             * here under the old mode before the new control word is latched,
+             * rather than left to run under the new one or dropped mid-packet.
+             * The game has already written the new MADR/BCR; the chopping
+             * path's per-word bookkeeping would overwrite them during the
+             * drain, so they are held across it. */
+            if(OldCC & (1 << 24))
+            {
+               uint32_t NewBaseAddr     = DMACH[ch].BaseAddr;
+               uint32_t NewBlockControl = DMACH[ch].BlockControl;
+
+               DMACH[ch].ChanControl &= ~(1 << 24);	/* Clear bit before RunChannel(), so it will only finish the block it's on at most. */
+               RunChannel(timestamp, 128 * 16, ch);
+               DMACH[ch].WordCounter = 0;
+
+               if(V & (1 << 24))
+               {
+                  DMACH[ch].BaseAddr     = NewBaseAddr;
+                  DMACH[ch].BlockControl = NewBlockControl;
+               }
+
+#if 0	/* TODO(maybe, need to work out worst-case performance for abnormally/brokenly large block sizes) */
+               DMACH[ch].ClockCounter = (1 << 30);
+               RunChannel(timestamp, 1, ch);
+               DMACH[ch].ClockCounter = 0;
+               osd_message(3, RETRO_LOG_ERROR,
+                     RETRO_MESSAGE_TARGET_ALL, RETRO_MESSAGE_TYPE_NOTIFICATION_ALT,
+                     "[DMA] Forced stop for channel %d", ch);
+#endif
+            }
+
+            if(ch == 6)
+               DMACH[ch].ChanControl = (V & 0x51000000) | 0x2;
+            else
+               DMACH[ch].ChanControl = V & 0x71770703;
+
+            if(V & (1 << 24))
+            {
+               DMACH[ch].WordCounter = 0;
+               DMACH[ch].ClockCounter = 0;
+
+               /* nfs-classics: a GPU linked-list transfer starts; the host may look at (and change)
+                * the packets in RAM before any word is read (widescreen HUD placement). */
+               if(ch == 2 && (DMACH[ch].ChanControl & 0x600) == 0x400 && DMA_GpuListStart)
+                  DMA_GpuListStart(DMACH[ch].BaseAddr & 0x1FFFFC);
+
+               /*
+                * Viewpoint starts a short MEM->GPU LL DMA and apparently has race conditions that can cause a crash if it doesn't finish almost immediately(
+                * or at least very quickly, which the current DMA granularity has issues with, so run the channel ahead a bit to take of this issue and potentially
+                * games with similar issues).
+                *
+                * Though, Viewpoint isn't exactly a good game, so maybe we shouldn't bother? ;)
+                *
+                * Also, it's needed for RecalcHalt() to work with some semblance of workiness.
+                * */
+               RunChannel(timestamp, EventCycles/2, ch);
+            }
+
+            RecalcHalt();
+            will_set_event = true;
+            break;
+         }
+      default:
+         break;
+   }
+
+   if (will_set_event)
+      PSX_SetEventNT(PSX_EVENT_DMA, timestamp + CalcNextEvent(0x10000000));
+}
+
+uint32_t DMA_Read(const int32_t timestamp, uint32_t A)
+{
+   
+   int ch = (A & 0x7F) >> 4;
+   uint32_t ret = 0;
+
+   switch(A & 0xC)
+   {
+      case 0x0:
+         if (ch == 7)
+            ret = DMAControl;
+         else
+            ret = DMACH[ch].BaseAddr;
+         break;
+      case 0x4:
+         if (ch == 7)
+            ret = DMAIntControl | (DMAIntStatus << 24) | (IRQOut << 31);
+         else
+            ret = DMACH[ch].BlockControl;
+         break;
+      case 0xC:
+      case 0x8:
+         if (ch != 7)
+         {
+            ret = DMACH[ch].ChanControl;
+            break;
+         }
+      default:
+         break;
+   }
+
+   return (ret >> ((A & 3) * 8));
+}
+
+#define SFDMACH(n)	SFVARN(DMACH[n].BaseAddr, #n "BaseAddr"),		\
+			SFVARN(DMACH[n].BlockControl, #n "BlockControl"),	\
+			SFVARN(DMACH[n].ChanControl, #n "ChanControl"),		\
+			SFVARN(DMACH[n].CurAddr, #n "CurAddr"),			\
+			SFVARN(DMACH[n].WordCounter, #n "WordCounter"),		\
+			SFVARN(DMACH[n].ClockCounter, #n "ClockCounter")
+
+int DMA_StateAction(StateMem *sm, int load, int data_only)
+{
+   static SFORMAT StateRegs[] =
+   {
+      SFVAR(DMACycleCounter),
+      SFVAR(DMAControl),
+      SFVAR(DMAIntControl),
+      SFVAR(DMAIntStatus),
+      SFVAR(IRQOut),
+
+
+      SFDMACH(0),
+      SFDMACH(1),
+      SFDMACH(2),
+      SFDMACH(3),
+      SFDMACH(4),
+      SFDMACH(5),
+      SFDMACH(6),
+
+      SFEND
+   };
+
+   int ret = MDFNSS_StateAction(sm, load, data_only, StateRegs, "DMA");
+
+   if(load && idle_virtual)
+   {
+      idle_virtual = false;
+      PSX_EventVirtual(PSX_EVENT_DMA, false);
+   }
+
+   return(ret);
+}

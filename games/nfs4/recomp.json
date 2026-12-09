@@ -1,0 +1,78 @@
+{
+ "_comment": "Need for Speed: High Stakes (USA, SLUS-00826). The boot executable SLUS_008.26 only loads NFS4.EXE (exe SHA-1 a5e2f0c5c4a630dc627509ed541907e9cd97c3a9), which is the program recompiled here. FRONT.BIN is the front-end overlay, read into the zero-filled region at 0x80010000 of NFS4.EXE.",
+ "overlays": [
+  {
+   "file": "FRONT.BIN",
+   "base": "80010000"
+  }
+ ],
+ "seeds": [
+  "8002c160",
+  "8004f49c",
+  "80050774",
+  "80051108",
+  "8007c1cc",
+  "8008a300",
+  "800b42b8",
+  "800cb6f8",
+  "800e9730",
+  "800e9eec",
+  "800eb028",
+  "800ecfbc",
+  "800ed0fc",
+  "800ed2dc",
+  "800f1a58",
+  "800f1c4c",
+  "800f1d58",
+  "800f332c",
+  "800f4c84",
+  "800f9928",
+  "800fa654",
+  "800fd1bc",
+  "80104338",
+  "80107358",
+  "80109228"
+ ],
+ "not_functions": [],
+ "jump_tables": {
+  "80035800": [
+   "800117a8",
+   22
+  ],
+  "800b1084": [
+   "80056bcc",
+   21
+  ],
+  "800b1284": [
+   "80056c24",
+   6
+  ],
+  "800b27b4": [
+   "80056c94",
+   21
+  ],
+  "800bb4b8": [
+   "80056e44",
+   37
+  ],
+  "800bd278": [
+   "80056f3c",
+   29
+  ],
+  "8010bfac": [
+   "80058158",
+   5
+  ]
+ },
+ "funcs_per_file": 400,
+ "hooks": [
+  "800e4c38",
+  "800b7a20",
+  "800b754c",
+  "800b4170",
+  "800f4c84",
+  "80085a2c",
+  "800a4d1c",
+  "800a4a0c"
+ ]
+}

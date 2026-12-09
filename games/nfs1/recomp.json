@@ -1,0 +1,24 @@
+{
+ "_comment": "Road & Track Presents: The Need for Speed (USA, SLUS-00204, exe SHA-1 d8603521392560b763e03c2d1f77c276d14e3640). Extra function seeds, jump tables and non-functions for psxrecomp.py.",
+ "seeds": [
+  "8008f174"
+ ],
+ "not_functions": [],
+ "jump_tables": {},
+ "funcs_per_file": 400,
+ "hooks": [
+  "800142a8",
+  "80045cc0",
+  "800458ac",
+  "800453fc",
+  "80045568",
+  "80045ab8",
+  "8004512c",
+  "80045294",
+  "8003ef2c",
+  "8001819c",
+  "80017ff4",
+  "80048574",
+  "8001a484"
+ ]
+}

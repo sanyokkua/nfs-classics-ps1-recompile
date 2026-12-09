@@ -1,0 +1,37 @@
+{
+  "title": "Need for Speed Porsche Unleashed (PS1)",
+  "full_title": "Need for Speed: Porsche Unleashed (PS1)",
+  "serial": "SLUS-01104",
+  "edition": "USA (SLUS-01104)",
+  "exe_name": "SLUS_011.04",
+  "exe_sha1": "5fdbfe88b9ece70c11db970e7bf78b2d1a8f3912",
+  "overlays": {
+    "CDEURO/BIN/GAMEINIT.BIN": "6d0c91c6e0707e0abae57155f32c5592ada6f719",
+    "CDEURO/BIN/INGAME.BIN": "7b626d2320556bf562dd24e32b8162c50b4d578d",
+    "CDEURO/BIN/OUTGAME.BIN": "48219641d8d7a39b4f1af0bf44ae637ab6dfcb1b",
+    "CDEURO/BIN/CHASE.BIN": "bbcddeaf7f687d6c00eb51897bdc2eae2d7f58c3",
+    "CDEURO/BIN/CR.BIN": "1218cb01b77fac6697028e095307a1904c40e1b9",
+    "CDEURO/BIN/CTF.BIN": "8f5c7c4cad032bf03f2b447825ad6267be47ba1d",
+    "CDEURO/BIN/DEMOS.BIN": "871aa86d03d5af41f5f9e081f004fcafa4aec65a",
+    "CDEURO/BIN/DRACE.BIN": "52b61baf71250c2449e162266134244d857241bf",
+    "CDEURO/BIN/ETT.BIN": "5e20d84c7ac1835349bf62f0d9acafa8dc33921a",
+    "CDEURO/BIN/MPEV.BIN": "1b1b24736f8e7afca858c32744bf13a81126ce8b",
+    "CDEURO/BIN/MQRACE.BIN": "f8a035d528068db2b325133541a6f6cb93688d8c",
+    "CDEURO/BIN/MTDRIVER.BIN": "8462d05dae7930b18a03c0255ef8d742a0238a5d",
+    "CDEURO/BIN/PEVT.BIN": "7b38d11fa66fa3ac91262e0b2c052b2a9867316d",
+    "CDEURO/BIN/RACE.BIN": "9c093b6ec604c5e7508535a13d5ac3c5d102c62d",
+    "CDEURO/BIN/TDRIVER.BIN": "674672caba9d9f66d2a8f66ceb2af442dd518946",
+    "CDEURO/BIN/TRY.BIN": "90393ad2defa7a62381159598634dc19ece2a1f6",
+    "CDEURO/BIN/WE.BIN": "d9c3afec6d07871bb677687bf0a576abdf8c185a"
+  },
+  "audio_tracks": 14,
+  "other_boot": [],
+  "icon": {
+    "file": "CDEURO/LOADING/DEBUT.TIM",
+    "crop": [
+      161,
+      25,
+      170
+    ]
+  }
+}

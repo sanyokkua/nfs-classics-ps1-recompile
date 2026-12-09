@@ -1,0 +1,65 @@
+# Game data is NEVER committed. Players supply their own disc.
+/game
+/game-*
+private/
+*.iso
+*.ISO
+*.img
+*.chd
+*.bin
+*.BIN
+*.elf
+*.ELF
+# PlayStation: executables, disc images and game formats
+SLUS_*
+SLES_*
+SLPS_*
+SCUS_*
+*.cue
+*.CUE
+*.exe
+*.EXE
+*.cpe
+*.CPE
+*.psh
+*.PSH
+*.tri
+*.TRI
+*.xa
+*.XA
+*.str
+*.STR
+*.viv
+*.VIV
+*.vb
+*.VB
+*.vh
+*.VH
+*.cnk
+*.CNK
+*.mcd
+*.mcr
+*.srm
+
+# Generated recompiler output (from the player's own executable)
+/gen/
+/gen-*/
+# Build output and packages
+/build/
+/build-*/
+out/
+.cache/
+*.dmg
+*.tar.xz
+*.dSYM/
+xcuserdata/
+# Logs, frame dumps, bug reports (they hold game pictures)
+*.log
+*.ppm
+*.pfm
+*.bmp
+bug-report-*.zip
+# macOS / Python
+.DS_Store
+__pycache__/
+*.pyc

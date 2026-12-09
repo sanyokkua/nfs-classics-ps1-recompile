@@ -1,0 +1,21 @@
+{
+  "title": "Need for Speed II (PS1)",
+  "full_title": "Need for Speed II (PS1)",
+  "serial": "SLUS-00276",
+  "edition": "USA (SLUS-00276)",
+  "exe_name": "SLUS_002.76",
+  "exe_sha1": "858fcbe5f4759bdab465020938267517e30a5c3a",
+  "overlays": {
+    "FRONT.BIN": "56b749b516b714e242122f327f0b61865c749e76"
+  },
+  "other_boot": [],
+  "icon": {
+    "file": "ZZTITLE.PSH",
+    "image": "back",
+    "crop": [
+      128,
+      0,
+      256
+    ]
+  }
+}

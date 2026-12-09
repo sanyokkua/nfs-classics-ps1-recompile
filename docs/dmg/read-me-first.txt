@@ -1,0 +1,28 @@
+Need for Speed Classics PS1 for Mac
+===================================
+
+Native Apple Silicon versions of Electronic Arts' PlayStation Need for Speed games, built on your Mac from your own disc.
+Supported now: Road & Track Presents: The Need for Speed (USA, SLUS-00204), Need for Speed II (USA, SLUS-00276),
+Need for Speed III: Hot Pursuit (USA, SLUS-00620), Need for Speed: High Stakes (USA, SLUS-00826) and
+Need for Speed: Porsche Unleashed (USA, SLUS-01104; choose the .cue of all 15 tracks).
+
+You need: an Apple Silicon Mac (M1 or newer) with macOS 15 or later, about 1 GB of free disk space, and your own disc
+image of the game: the .cue file with its .bin track (a single-track .bin works too).
+
+1. Drag "Need for Speed Classics PS1 Installer" to Applications and open it.
+   The first time, macOS blocks it (it isn't signed by Apple): open System Settings > Privacy & Security,
+   scroll down and click "Open Anyway" next to the installer, then confirm.
+2. If macOS asks for Apple's Command Line Tools, click Install. The installer waits and goes on by itself.
+3. Choose your disc image's .cue file. The installer checks which game it is, copies the image to
+   ~/Library/Application Support/<game>/game, translates the game's program and compiles it on your Mac
+   (once; under a minute on an M1 Pro).
+4. The game ("Need for Speed (PS1)", "Need for Speed II (PS1)", "Need for Speed III (PS1)", "Need for Speed High Stakes (PS1)" or
+   "Need for Speed Porsche Unleashed (PS1)") is put in Applications and opens. Play it from there from now on.
+   Run the installer again to rebuild a game (no disc needed) or to add another game's disc.
+
+Settings menu: Back + Start on a controller, F1 (fn+F1 on a MacBook) or Cmd+,.
+Saves (the memory card), settings and logs: ~/Library/Application Support/<game>/.
+A game built before 2026-12-09 (its name without "(PS1)") keeps its app and folder; the new app copies its memory
+card and settings from that folder on its first start.
+
+This DMG holds no game code and no game data. Details, credits and the source: https://github.com/sanyokkua/nfs-classics-ps1-recompile

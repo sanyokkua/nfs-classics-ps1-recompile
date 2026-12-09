@@ -1,0 +1,28 @@
+{
+ "_comment": "Need for Speed III: Hot Pursuit (USA, SLUS-00620, exe SHA-1 ef3c954325c7942d72d8e802662c2828e8fcc1ba). FRONT.BIN is the front-end overlay: the game reads it into the zero-filled region at 0x80010008 of its executable. Seed 800cc6f4: the return point of setjmp (A0:13) in 0x800cc6a0's caller, reached only through a saved ra. Jump table at 800f0388: its base is in s7, loaded 25 instructions before. Hook 800da1f4: the game's file read (fd, buffer, bytes), for Fast Loading. Hook 800729dc: the race view's camera setup (view record from the camera record), for 60/120 fps checks.",
+ "overlays": [
+  {
+   "file": "FRONT.BIN",
+   "base": "80010008"
+  }
+ ],
+ "seeds": [
+  "800cc6f4"
+ ],
+ "not_functions": [],
+ "jump_tables": {
+  "800f0388": [
+   "8004965c",
+   17
+  ]
+ },
+ "funcs_per_file": 400,
+ "hooks": [
+  "8009c4e8",
+  "8009bf24",
+  "800992f8",
+  "8009cbb8",
+  "800da1f4",
+  "800729dc"
+ ]
+}

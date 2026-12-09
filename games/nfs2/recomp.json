@@ -1,0 +1,22 @@
+{
+ "_comment": "Need for Speed II (USA, SLUS-00276, exe SHA-1 858fcbe5f4759bdab465020938267517e30a5c3a). FRONT.BIN is the front-end overlay: the game reads it into the zero-filled region at 0x80010008 of its executable.",
+ "overlays": [
+  {
+   "file": "FRONT.BIN",
+   "base": "80010008"
+  }
+ ],
+ "seeds": [
+  "80091838"
+ ],
+ "not_functions": [],
+ "jump_tables": {},
+ "funcs_per_file": 400,
+ "hooks": [
+  "80077c18",
+  "80077848",
+  "80073574",
+  "800a3168",
+  "8008f4a4"
+ ]
+}

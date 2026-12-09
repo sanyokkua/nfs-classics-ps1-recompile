@@ -1,0 +1,111 @@
+{
+ "_comment": "Need for Speed: Porsche Unleashed (USA, SLUS-01104). The game loads 17 code overlays (CDEURO/BIN/*.BIN, Metrowerks 'MWo1' header included) outside its executable at three shared bases: game modes at 0x80010000, INGAME/OUTGAME at 0x80013000, GAMEINIT at 0x801d3800. They are swapped at run time: each function runs only while its overlay is resident. prologue_seeds: many functions are reached only through pointers built far from their use.",
+ "overlays": [
+  {
+   "file": "GAMEINIT.BIN",
+   "base": "801d3800",
+   "swapped": true
+  },
+  {
+   "file": "INGAME.BIN",
+   "base": "80013000",
+   "swapped": true
+  },
+  {
+   "file": "OUTGAME.BIN",
+   "base": "80013000",
+   "swapped": true
+  },
+  {
+   "file": "CHASE.BIN",
+   "base": "80010000",
+   "swapped": true
+  },
+  {
+   "file": "CR.BIN",
+   "base": "80010000",
+   "swapped": true
+  },
+  {
+   "file": "CTF.BIN",
+   "base": "80010000",
+   "swapped": true
+  },
+  {
+   "file": "DEMOS.BIN",
+   "base": "80010000",
+   "swapped": true
+  },
+  {
+   "file": "DRACE.BIN",
+   "base": "80010000",
+   "swapped": true
+  },
+  {
+   "file": "ETT.BIN",
+   "base": "80010000",
+   "swapped": true
+  },
+  {
+   "file": "MPEV.BIN",
+   "base": "80010000",
+   "swapped": true
+  },
+  {
+   "file": "MQRACE.BIN",
+   "base": "80010000",
+   "swapped": true
+  },
+  {
+   "file": "MTDRIVER.BIN",
+   "base": "80010000",
+   "swapped": true
+  },
+  {
+   "file": "PEVT.BIN",
+   "base": "80010000",
+   "swapped": true
+  },
+  {
+   "file": "RACE.BIN",
+   "base": "80010000",
+   "swapped": true
+  },
+  {
+   "file": "TDRIVER.BIN",
+   "base": "80010000",
+   "swapped": true
+  },
+  {
+   "file": "TRY.BIN",
+   "base": "80010000",
+   "swapped": true
+  },
+  {
+   "file": "WE.BIN",
+   "base": "80010000",
+   "swapped": true
+  }
+ ],
+ "_seeds": "Primitive handlers of the renderer 8005a9b4: the jump table at 0x800ab124 (22 words); each handler ends with a j back into the loop. The INGAME ones are seeded in INGAME only; 800144c8 is an INGAME handler of the same kind (it ends with a j to the INGAME loop 80014b84) that the game installs at run time. Then leaf functions (no stack frame) reached through pointers built at run time, found interpreted in a race.",
+ "seeds": ["8005b0c0", "8005b420", "8005b724", "8005ae5c", "8005acec", "8005b960", "8005bdc8", "8005c004", "8005c410",
+           "8009fe68", "800178dc_ingame", "80017224_ingame", "80013f28_ingame", "80014214_ingame", "80013cd0_ingame", "800144c8_ingame",
+           "8003d28c_ingame", "80041858_ingame", "80013440_ingame", "80056af0_ingame", "80010c98_race"],
+ "not_functions": [],
+ "_jump_tables": "OUTGAME 80028f90: the table base is loaded before the loop (a0 = 0x80057af4), the finder looks only near the jr.",
+ "jump_tables": {"80028ff8": ["80057af4", 10]},
+ "funcs_per_file": 400,
+ "hooks": [
+  "800a2a54",
+  "800a2ab0",
+  "8005fa8c",
+  "80097658",
+  "8007a338",
+  "8004d738_ingame",
+  "80092ec8",
+  "80092df0",
+  "80033b34_ingame",
+  "80034ba8_ingame"
+ ],
+ "prologue_seeds": true
+}

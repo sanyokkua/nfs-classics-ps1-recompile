@@ -1,0 +1,21 @@
+{
+  "title": "Need for Speed III (PS1)",
+  "full_title": "Need for Speed III: Hot Pursuit (PS1)",
+  "serial": "SLUS-00620",
+  "edition": "USA (SLUS-00620)",
+  "exe_name": "SLUS_006.20",
+  "exe_sha1": "ef3c954325c7942d72d8e802662c2828e8fcc1ba",
+  "overlays": {
+    "FRONT.BIN": "c417a32bfb49b4b3acd652a7621c9b47402fb8c4"
+  },
+  "other_boot": [],
+  "icon": {
+    "file": "ZZTITLE.PSH",
+    "image": "back",
+    "crop": [
+      168,
+      28,
+      176
+    ]
+  }
+}
