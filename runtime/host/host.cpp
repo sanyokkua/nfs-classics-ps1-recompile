@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // host.cpp -- the windowed macOS host (host.h).
 //
-// Threads: the main thread owns SDL (window, events, gamepads), the pad state, the overlay and the Vulkan presenter. The game
+// Threads: the main thread owns SDL (window, events, gamepads), the pad state, the overlay and the picture on the screen (engine/ps1/host/picture). The game
 // runs on its own thread (64 MB stack) and calls the host_* callbacks of psx_hw.h: host_video_frame paces the game
 // to real time and hands the frame over in a triple buffer; host_audio_samples feeds an SDL audio stream;
 // host_pad_buttons reads the pad word the main thread published.
@@ -12,8 +12,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <deque>
 #include <filesystem>
+#include <fstream>
 #include <mutex>
 #include <condition_variable>
 #include <cmath>
@@ -35,12 +35,14 @@
 #include <SDL3/SDL.h>
 
 #include "psx_bios.h"
+#include "core/overlay_core.h"
+#include "ps1/host/picture.h"
+#include "gpu.h"
 #include "host.h"
-#include "render/swan/swan_render.h"
-#include "host_vk.h"
 #include "overlay.h"
 #include "psx_cpu.h"
 #include "psx_hw.h"
+#include "settings.h"
 
 namespace
 {
@@ -61,327 +63,9 @@ namespace
         mach_wait_until(t * tb.denom / tb.numer);
     }
 
-    void EnvSet(const char *k, const char *v, int at_start)
-    {
-        setenv(k, v, !at_start);        // at start a variable set by hand wins
-    }
-
-    // ------------------------------------------------------------ settings state (read by every thread)
-    std::atomic<int> s_aspect{ 0 }, s_filter{ 1 }, s_crt{ 0 }, s_sharpen{ 0 }, s_bloom{ 0 }, s_color{ 0 }, s_vsync{ 1 }, s_fps{ 0 }, s_volume{ 100 };
-    std::atomic<int> s_fxaa{ 0 }, s_bright{ 3 }, s_contrast{ 3 }, s_sat{ 3 }, s_gamma{ 3 }, s_vignette{ 0 };
-    std::atomic<int> s_chroma{ 0 }, s_grain{ 0 }, s_deband{ 0 }, s_flare{ 0 };   // Off, Low, Medium, High   // grading: index 3 = 0
-
-    const char *const kOffOn[] = { "Off", "On" };
-    const char *const k01[] = { "0", "1" };
-
-    const char *const kDisplay[] = { "Window", "Full Screen" };
-    void ApplyDisplay(int c, int at_start)
-    {
-        EnvSet("NFSC_FULLSCREEN", k01[c], at_start);
-        if (!at_start)
-            overlay_request(c ? OVERLAY_REQ_FULLSCREEN_ON : OVERLAY_REQ_FULLSCREEN_OFF);
-    }
-
-    const char *const kAspect[] = { "4:3", "Stretch", "Integer Scale" };
-    const char *const kAspectV[] = { "4:3", "stretch", "integer" };
-    void ApplyAspect(int c, int at_start) { EnvSet("NFSC_ASPECT", kAspectV[c], at_start); s_aspect = c; }
-
-    const char *const kFilter[] = { "Nearest", "Bilinear", "Sharp Bilinear" };
-    const char *const kFilterV[] = { "nearest", "bilinear", "sharp" };
-    void ApplyFilter(int c, int at_start) { EnvSet("NFSC_FILTER", kFilterV[c], at_start); s_filter = c; }
-
-    const char *const kLevel[] = { "Off", "Low", "Medium", "High" };
-    const char *const kLevelV[] = { "0", "1", "2", "3" };
-    void ApplySharpen(int c, int at_start) { EnvSet("NFSC_SHARPEN", kLevelV[c], at_start); s_sharpen = c; }
-    void ApplyBloom(int c, int at_start) { EnvSet("NFSC_BLOOM", kLevelV[c], at_start); s_bloom = c; }
-    const char *const kColor[] = { "Original", "Vivid", "Warm", "Cool", "Cinematic" };
-    const char *const kColorV[] = { "original", "vivid", "warm", "cool", "cinematic" };
-    void ApplyFxaa(int c, int at_start) { EnvSet("NFSC_FXAA", k01[c], at_start); s_fxaa = c; }
-    const char *const kStep[] = { "-3", "-2", "-1", "0 (Original)", "+1", "+2", "+3" };
-    const char *const kStepV[] = { "-3", "-2", "-1", "0", "1", "2", "3" };
-    void ApplyBright(int c, int at_start) { EnvSet("NFSC_BRIGHTNESS", kStepV[c], at_start); s_bright = c; }
-    void ApplyContrast(int c, int at_start) { EnvSet("NFSC_CONTRAST", kStepV[c], at_start); s_contrast = c; }
-    void ApplySat(int c, int at_start) { EnvSet("NFSC_SATURATION", kStepV[c], at_start); s_sat = c; }
-    void ApplyGamma(int c, int at_start) { EnvSet("NFSC_GAMMA", kStepV[c], at_start); s_gamma = c; }
-    void ApplyVignette(int c, int at_start) { EnvSet("NFSC_VIGNETTE", kLevelV[c], at_start); s_vignette = c; }
-    void ApplyChroma(int c, int at_start) { EnvSet("NFSC_CHROMATIC", kLevelV[c], at_start); s_chroma = c; }
-    void ApplyGrain(int c, int at_start) { EnvSet("NFSC_FILM_GRAIN", kLevelV[c], at_start); s_grain = c; }
-    void ApplyDeband(int c, int at_start) { EnvSet("NFSC_DEBAND", kLevelV[c], at_start); s_deband = c; }
-    void ApplyFlare(int c, int at_start) { EnvSet("NFSC_LENS_FLARE", kLevelV[c], at_start); s_flare = c; }
-    void ApplyColor(int c, int at_start) { EnvSet("NFSC_COLOR", kColorV[c], at_start); s_color = c; }
-    const char *const kCrt[] = { "Off", "Scanlines", "CRT (scanlines and mask)" };
-    const char *const kCrtV[] = { "0", "1", "2" };
-    void ApplyCrt(int c, int at_start) { EnvSet("NFSC_CRT", kCrtV[c], at_start); s_crt = c; }
-    void ApplyVsync(int c, int at_start) { EnvSet("NFSC_VSYNC", k01[c], at_start); s_vsync = c; }
-    void ApplyFps(int c, int at_start) { EnvSet("NFSC_FPS_COUNTER", k01[c], at_start); s_fps = c; }
-
-    // ------------------------------------------------------------ PlayStation graphics (every game)
-    // The hardware renderer's settings: read by the game thread at start, then changed here (the main thread) and
-    // handed over with swan_configure. Its rows do nothing with the software renderer.
-    SwanConfig g_swan;
-
-    int EnvInt(const char *name, int def, int lo, int hi)
-    {
-        const char *v = getenv(name);
-        return v && *v ? std::max(lo, std::min(hi, atoi(v))) : def;
-    }
-
-    // The software renderer manages 34 fps at 8x on an M1 Pro (4x: 119; measured 2026-12-04): 8x is hardware only.
-    constexpr int kSoftwareMaxScale = 4;
-    int ScaleFor(int factor) { return swan_enabled() ? factor : std::min(factor, kSoftwareMaxScale); }
-
-    const char *const kRenderer[] = { "Hardware (Vulkan)", "Software" };
-    const char *const kRendererV[] = { "hardware", "software" };
-    void ApplyRenderer(int c, int at_start) { EnvSet("NFSC_RENDERER", kRendererV[c], at_start); }
-    const char *const kScale[] = { "Native (1x)", "2x", "4x", "8x" };
-    const char *const kScaleV[] = { "1", "2", "4", "8" };
-    void ApplyScale(int c, int at_start)
-    {
-        EnvSet("NFSC_UPSCALE", kScaleV[c], at_start);
-        if (!at_start)
-            hw_set_upscale(ScaleFor(atoi(kScaleV[c])));
-    }
-    void ApplyDither(int c, int at_start)
-    {
-        EnvSet("NFSC_DITHER", k01[c], at_start);
-        if (!at_start)
-            hw_set_dither(c);
-    }
-    const char *const kTexFilter[] = { "Nearest", "Bilinear", "JINC2", "xBR" };
-    const char *const kTexFilterV[] = { "nearest", "bilinear", "jinc2", "xbr" };
-    void ApplyTexFilter(int c, int at_start)
-    {
-        EnvSet("NFSC_HW_FILTER", kLevelV[c], at_start);
-        if (!at_start) {
-            g_swan.filter = c;
-            swan_configure(&g_swan);
-        }
-    }
-    const char *const kMsaa[] = { "Off", "2x", "4x" };
-    const char *const kMsaaV[] = { "1", "2", "4" };
-    void ApplyMsaa(int c, int at_start)
-    {
-        EnvSet("NFSC_HW_MSAA", kMsaaV[c], at_start);
-        if (!at_start) {
-            g_swan.msaa = atoi(kMsaaV[c]);
-            swan_configure(&g_swan);
-        }
-    }
-    void ApplyPgxp(int c, int at_start)
-    {
-        EnvSet("NFSC_PGXP", k01[c], at_start);
-        if (!at_start) {
-            g_swan.pgxp = g_swan.pgxp_texture = c;
-            swan_configure(&g_swan);
-        }
-    }
-
-    const char *const kPct[] = { "0%", "10%", "20%", "30%", "40%", "50%", "60%", "70%", "80%", "90%", "100%" };
-    const char *const kPctV[] = { "0", "10", "20", "30", "40", "50", "60", "70", "80", "90", "100" };
-    // Controller type (psx_hw.h host_pad_analog) and the left stick's dead zone.
-    std::atomic<int> s_padtype{ 0 }, s_deadzone{ 2 };
-    // The Analog Pad (DualShock, id 0x73) is offered only to a game that asks for it (host_offer_analog_pad): tested
-    // 2026-12-06, NFS III ignores its stick and NFS1 and NFS II take other menu paths with it; all three steer by
-    // degrees with the NeGcon.
-    const char *const kPadType[] = { "Digital Pad", "NeGcon (analog steering)", "Analog Pad (DualShock)" };
-    const char *const kPadTypeV[] = { "digital", "negcon", "dualshock" };
-    int g_pad_types = 2;
-    void ApplyPadType(int c, int at_start) { EnvSet("NFSC_CONTROLLER", kPadTypeV[c], at_start); s_padtype = c; }
-
-    // Button remapping (Controls page): which gamepad button gives each PlayStation button. Saved in the player's
-    // settings.ini, so per game. The keyboard keys stay fixed.
-    const char *const kPadSrc[] = { "A (bottom)", "B (right)", "X (left)", "Y (top)", "LB", "RB", "LT", "RT", "Start",
-                                    "Back", "L3 (left stick)", "R3 (right stick)", "None" };
-    const char *const kPadSrcV[] = { "a", "b", "x", "y", "lb", "rb", "lt", "rt", "start", "back", "l3", "r3", "none" };
-    enum { kSrcN = 13, kSrcLT = 6, kSrcRT = 7, kSrcNone = 12 };
-    const SDL_GamepadButton kSrcButton[] = { SDL_GAMEPAD_BUTTON_SOUTH, SDL_GAMEPAD_BUTTON_EAST, SDL_GAMEPAD_BUTTON_WEST,
-        SDL_GAMEPAD_BUTTON_NORTH, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER,
-        SDL_GAMEPAD_BUTTON_INVALID, SDL_GAMEPAD_BUTTON_INVALID, SDL_GAMEPAD_BUTTON_START, SDL_GAMEPAD_BUTTON_BACK,
-        SDL_GAMEPAD_BUTTON_LEFT_STICK, SDL_GAMEPAD_BUTTON_RIGHT_STICK, SDL_GAMEPAD_BUTTON_INVALID };
-    struct PadTarget { const char *label, *key, *env, *help; unsigned bit; int def; };
-    // bits as psx_hw.h host_pad_buttons; defaults are the fixed map of 0.0.7
-    const PadTarget kTargets[] = {
-        { "Cross", "pad_cross", "NFSC_PAD_CROSS", "The PlayStation's Cross button.", 1u << 14, 0 },
-        { "Circle", "pad_circle", "NFSC_PAD_CIRCLE", "The PlayStation's Circle button.", 1u << 13, 1 },
-        { "Square", "pad_square", "NFSC_PAD_SQUARE", "The PlayStation's Square button.", 1u << 15, 2 },
-        { "Triangle", "pad_triangle", "NFSC_PAD_TRIANGLE", "The PlayStation's Triangle button.", 1u << 12, 3 },
-        { "L1", "pad_l1", "NFSC_PAD_L1", "The left shoulder button.", 1u << 10, 4 },
-        { "R1", "pad_r1", "NFSC_PAD_R1", "The right shoulder button.", 1u << 11, 5 },
-        { "L2", "pad_l2", "NFSC_PAD_L2", "The left trigger (as a button; the NeGcon's analog pedals stay on the triggers).", 1u << 8, 6 },
-        { "R2", "pad_r2", "NFSC_PAD_R2", "The right trigger (as a button; the NeGcon's analog pedals stay on the triggers).", 1u << 9, 7 },
-        { "Start", "pad_start", "NFSC_PAD_START", "Start.", 1u << 3, 8 },
-        { "Select", "pad_select", "NFSC_PAD_SELECT", "Select.", 1u << 0, 9 },
-    };
-    enum { kTargetN = sizeof kTargets / sizeof kTargets[0] };
-    std::atomic<int> s_map[kTargetN] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9 };
-    template <int I> void ApplyMap(int c, int at_start) { EnvSet(kTargets[I].env, kPadSrcV[c], at_start); s_map[I] = c; }
-    void (*const kApplyMap[kTargetN])(int, int) = { ApplyMap<0>, ApplyMap<1>, ApplyMap<2>, ApplyMap<3>, ApplyMap<4>,
-                                                    ApplyMap<5>, ApplyMap<6>, ApplyMap<7>, ApplyMap<8>, ApplyMap<9> };
-    const char *const kDead[] = { "0%", "5%", "10%", "15%", "20%", "25%" };
-    const char *const kDeadV[] = { "0", "5", "10", "15", "20", "25" };
-    void ApplyDead(int c, int at_start) { EnvSet("NFSC_DEADZONE", kDeadV[c], at_start); s_deadzone = c; }
-
-    void ApplyVolume(int c, int at_start) { EnvSet("NFSC_VOLUME", kPctV[c], at_start); s_volume = c * 10; }
-
-    int EnvChoice(const char *name, const char *const *vals, int n, int def)
-    {
-        const char *v = getenv(name);
-        for (int i = 0; v && i < n; i++)
-            if (!strcmp(v, vals[i]))
-                return i;
-        return def;
-    }
-
-    // After overlay_settings_load: the environment is now the truth (settings.ini value, or what was set by hand).
-    void StateFromEnv()
-    {
-        s_aspect = EnvChoice("NFSC_ASPECT", kAspectV, 3, s_aspect);
-        s_filter = EnvChoice("NFSC_FILTER", kFilterV, 3, s_filter);
-        s_sharpen = EnvChoice("NFSC_SHARPEN", kLevelV, 4, s_sharpen);
-        s_bloom = EnvChoice("NFSC_BLOOM", kLevelV, 4, s_bloom);
-        s_color = EnvChoice("NFSC_COLOR", kColorV, 5, s_color);
-        s_fxaa = EnvChoice("NFSC_FXAA", k01, 2, s_fxaa);
-        s_bright = EnvChoice("NFSC_BRIGHTNESS", kStepV, 7, s_bright);
-        s_contrast = EnvChoice("NFSC_CONTRAST", kStepV, 7, s_contrast);
-        s_sat = EnvChoice("NFSC_SATURATION", kStepV, 7, s_sat);
-        s_gamma = EnvChoice("NFSC_GAMMA", kStepV, 7, s_gamma);
-        s_vignette = EnvChoice("NFSC_VIGNETTE", kLevelV, 4, s_vignette);
-        s_chroma = EnvChoice("NFSC_CHROMATIC", kLevelV, 4, s_chroma);
-        s_grain = EnvChoice("NFSC_FILM_GRAIN", kLevelV, 4, s_grain);
-        s_deband = EnvChoice("NFSC_DEBAND", kLevelV, 4, s_deband);
-        s_flare = EnvChoice("NFSC_LENS_FLARE", kLevelV, 4, s_flare);
-        s_crt = EnvChoice("NFSC_CRT", kCrtV, 3, s_crt);
-        s_vsync = EnvChoice("NFSC_VSYNC", k01, 2, s_vsync);
-        s_fps = EnvChoice("NFSC_FPS_COUNTER", k01, 2, s_fps);
-        s_padtype = EnvChoice("NFSC_CONTROLLER", kPadTypeV, g_pad_types, s_padtype);
-        for (int i = 0; i < kTargetN; i++)
-            s_map[i] = EnvChoice(kTargets[i].env, kPadSrcV, kSrcN, s_map[i]);
-        s_deadzone = EnvChoice("NFSC_DEADZONE", kDeadV, 6, s_deadzone);
-        if (const char *v = getenv("NFSC_VOLUME"))
-            s_volume = std::max(0, std::min(100, atoi(v)));
-    }
-
-    // ------------------------------------------------------------ the overlay's table
-    // Built-in rows, then the game's (host_add_option), then Advanced.
-    std::vector<OverlayOption> g_user;
-    std::vector<OverlayOption> g_table;
-    std::deque<const char *> g_info_text;       // one-choice rows that show a mapping
-    const char *const *g_about_extra;
+    HostSettings &S = host_settings;
+    std::atomic<int> g_menu{ 0 };           // the settings menu is open (overlay_host_pause)
     std::string g_title = "Game";
-    bool g_started;
-
-    int InfoGet() { return 0; }
-    void OpenLogs() { overlay_request(OVERLAY_REQ_OPEN_LOGS); }
-    void OpenSaves() { overlay_request(OVERLAY_REQ_OPEN_SAVES); }
-
-    OverlayOption Row(const char *page, const char *label, const char *help, const char *where, const char *const *choices,
-                      int n, int def, const char *key, const char *const *values, void (*apply)(int, int))
-    {
-        OverlayOption o = {};
-        o.page = page; o.label = label; o.help = help; o.where = where; o.choices = choices; o.n = n; o.def = def;
-        o.key = key; o.values = values; o.apply = apply;
-        return o;
-    }
-
-    void Info(std::vector<OverlayOption> &t, const char *label, const char *keys, const char *help)
-    {
-        g_info_text.push_back(keys);
-        OverlayOption o = {};
-        o.page = "Controls"; o.label = label; o.help = help; o.where = "Fixed; the settings menu shows it.";
-        o.choices = &g_info_text.back(); o.n = 1; o.get = InfoGet;
-        t.push_back(o);
-    }
-
-    void BuildTable()
-    {
-        g_table.clear();
-        auto &t = g_table;
-        t.push_back(Row("Display", "Display", "A window, or the whole screen. Cmd+F or Alt+Enter switches it for this run.",
-                        "The window: at once.", kDisplay, 2, 0, "fullscreen", k01, ApplyDisplay));
-        t.push_back(Row("Display", "Aspect Ratio", "4:3 as on a television, the window's whole shape, or a whole-number multiple of the picture.",
-                        "The picture: at once.", kAspect, 3, 0, "aspect", kAspectV, ApplyAspect));
-        t.push_back(Row("Display", "VSync", "On waits for the screen's refresh (no tearing). Off shows frames as soon as they are ready.",
-                        "Smoothness and delay: at once.", kOffOn, 2, 1, "vsync", k01, ApplyVsync));
-        t.push_back(Row("Display", "Show FPS", "New pictures shown per second, top left of the picture: the game's own and, at 60 or 120 fps, the in-between ones. A picture shown again does not count, so it is never above the screen's refresh rate.",
-                        "Top left of the picture: at once.", kOffOn, 2, 0, "fps_counter", k01, ApplyFps));
-        OverlayOption renderer = Row("Graphics", "Renderer", "Hardware draws the picture on the Mac's GPU (sharper, smoother, all the options below). Software is the PlayStation's own drawing, pixel for pixel, on the processor.",
-                                     "Everything: at the next start.", kRenderer, 2, 0, "renderer", kRendererV, ApplyRenderer);
-        renderer.restart = 1;
-        t.push_back(renderer);
-        t.push_back(Row("Graphics", "Internal Resolution", "Draws the 3D scene at a multiple of the PlayStation's resolution. 8x needs the Hardware renderer (Software stops at 4x).",
-                        "Everywhere: at once.", kScale, 4, 2, "internal_resolution", kScaleV, ApplyScale));
-        t.push_back(Row("Graphics", "Texture Filtering", "Smooths the game's textures: Bilinear (soft), JINC2 and xBR (sharper edges); the HUD's text softens too. Nearest keeps the original pixels. Hardware renderer only.",
-                        "Textures: at once.", kTexFilter, 4, 0, "texture_filter", kTexFilterV, ApplyTexFilter));
-        t.push_back(Row("Graphics", "Anti-Aliasing (MSAA)", "Smooths the jagged edges of polygons (multisampling). Hardware renderer only.",
-                        "Polygon edges: at once.", kMsaa, 3, 0, "anti_aliasing", kMsaaV, ApplyMsaa));
-        t.push_back(Row("Graphics", "Post Anti-Aliasing (FXAA)", "Smooths edges after scaling, in the picture itself: works with both renderers and with any resolution, and costs almost nothing. Softens fine text a little.",
-                        "Edges in the whole picture: at once.", kOffOn, 2, 0, "fxaa", k01, ApplyFxaa));
-        t.push_back(Row("Graphics", "Precise Vertices", "Exact positions and depth for every corner of the 3D scene (PGXP): no shaking polygons, no warping textures. Hardware renderer only.",
-                        "The 3D scene: at once.", kOffOn, 2, 1, "precise_vertices", k01, ApplyPgxp));
-        t.push_back(Row("Graphics", "Dithering", "The PlayStation's 15-bit colour dither. Off gives smooth true-colour gradients.",
-                        "Everywhere: at once.", kOffOn, 2, 1, "dithering", k01, ApplyDither));
-        t.push_back(Row("Graphics", "Scaling Filter", "How the picture is scaled to the window. Nearest keeps every pixel sharp; Bilinear smooths the scaling; Sharp Bilinear keeps pixels crisp with smooth edges between them.",
-                        "The picture: at once.", kFilter, 3, 1, "filter", kFilterV, ApplyFilter));
-        t.push_back(Row("Effects", "Sharpening", "Brings back detail that scaling softens (contrast-adaptive, no halos on flat areas).",
-                        "The picture: at once.", kLevel, 4, 0, "sharpen", kLevelV, ApplySharpen));
-        t.push_back(Row("Effects", "Bloom", "A soft glow around bright parts: sky, lights, sun on the road.",
-                        "Bright parts of the picture: at once.", kLevel, 4, 0, "bloom", kLevelV, ApplyBloom));
-        t.push_back(Row("Effects", "Color Style", "Original as the game made it; Vivid lifts dull colours; Warm and Cool shift the colour balance; Cinematic adds a soft film curve.",
-                        "The picture's colours: at once.", kColor, 5, 0, "color", kColorV, ApplyColor));
-        t.push_back(Row("Effects", "Brightness", "Lifts or lowers the whole picture (dark tunnels and night tracks).",
-                        "The picture: at once.", kStep, 7, 3, "brightness", kStepV, ApplyBright));
-        t.push_back(Row("Effects", "Contrast", "Spreads or narrows the difference between dark and bright.",
-                        "The picture: at once.", kStep, 7, 3, "contrast", kStepV, ApplyContrast));
-        t.push_back(Row("Effects", "Saturation", "Stronger or weaker colours; -3 is close to black and white.",
-                        "The picture's colours: at once.", kStep, 7, 3, "saturation", kStepV, ApplySat));
-        t.push_back(Row("Effects", "Gamma", "Brightens (+) or darkens (-) the mid-tones and keeps black and white.",
-                        "The picture: at once.", kStep, 7, 3, "gamma", kStepV, ApplyGamma));
-        t.push_back(Row("Effects", "Vignette", "Darkens the corners of the picture a little, like a camera lens.",
-                        "The picture's corners: at once.", kLevel, 4, 0, "vignette", kLevelV, ApplyVignette));
-        t.push_back(Row("Effects", "Debanding", "Smooths the steps in skies and dark gradients (the PlayStation has 32 shades per colour).",
-                        "Smooth areas of the picture: at once.", kLevel, 4, 0, "debanding", kLevelV, ApplyDeband));
-        t.push_back(Row("Effects", "Lens Flare", "Ghosts and a halo from bright lights and the sun, mirrored across the picture like a camera lens.",
-                        "Bright parts of the picture: at once.", kLevel, 4, 0, "lens_flare", kLevelV, ApplyFlare));
-        t.push_back(Row("Effects", "Chromatic Aberration", "Splits red and blue a little towards the edges, like a cheap lens.",
-                        "The picture's edges: at once.", kLevel, 4, 0, "chromatic_aberration", kLevelV, ApplyChroma));
-        t.push_back(Row("Effects", "Film Grain", "Fine moving noise, like film; strongest in the mid-tones.",
-                        "The picture: at once.", kLevel, 4, 0, "film_grain", kLevelV, ApplyGrain));
-        t.push_back(Row("Effects", "CRT Effect", "Scanlines, or scanlines with a shadow mask and darker corners, like a tube television.",
-                        "The picture: at once.", kCrt, 3, 0, "crt", kCrtV, ApplyCrt));
-        t.push_back(Row("Audio", "Master Volume", "The whole game's sound, before the Mac's volume.",
-                        "All the game's sound: at once.", kPct, 11, 10, "volume", kPctV, ApplyVolume));
-
-        OverlayOption pad = Row("Controls", "Controller", g_pad_types > 2
-                                ? "What the game sees in port 1. Digital Pad: steering is full or nothing, as with the first PlayStation pad. NeGcon (Namco's twist controller): the left stick steers by degrees, the right trigger accelerates, the left trigger brakes. Analog Pad (DualShock): the game reads both sticks itself. Changing it in a race pauses the game."
-                                : "What the game sees in port 1. Digital Pad: steering is full or nothing, as with the first PlayStation pad. NeGcon (Namco's twist controller; these games support it): the left stick steers by degrees, the right trigger accelerates, the left trigger brakes. Changing it in a race pauses the game.",
-                                "Steering: at once.", kPadType, g_pad_types, 0, "controller", kPadTypeV, ApplyPadType);
-        t.push_back(pad);
-        t.push_back(Row("Controls", "Stick Dead Zone", "How far the left stick moves before the game sees it. Raise it if the car drifts with the stick released.",
-                        "The left stick: at once.", kDead, 6, 2, "stick_dead_zone", kDeadV, ApplyDead));
-        Info(t, "D-Pad", "Arrow keys  /  D-pad, left stick", "Move. With the NeGcon the left stick steers instead.");
-        Info(t, "Left Stick", "Steering (NeGcon)", "With the NeGcon the left stick steers by degrees; with the Digital Pad it acts as the D-pad.");
-        for (int i = 0; i < kTargetN; i++) {
-            const PadTarget &m = kTargets[i];
-            t.push_back(Row("Controls", m.label, m.help, "The gamepad: at once.", kPadSrc, kSrcN, m.def, m.key, kPadSrcV,
-                            kApplyMap[i]));
-        }
-        Info(t, "Keyboard", "Z X A S  Q W  1 2  Enter  Right Shift", "Cross, Circle, Square, Triangle, L1, R1, L2, R2, Start, Select (fixed; the rows above are for the gamepad).");
-        Info(t, "Fast Forward", "Hold Tab", "Runs the game faster than real time, without its sound.");
-        Info(t, "Full Screen", "Cmd+F  /  Alt+Enter", "Switches window and full screen for this run.");
-        Info(t, "Settings", "F1  /  Cmd+,  /  Back + Start", "Opens and closes this menu. The game sees no input while it is open.");
-
-        for (const OverlayOption &o : g_user)
-            t.push_back(o);
-
-        OverlayOption saves = {};
-        saves.page = "Advanced"; saves.label = "Memory Cards"; saves.help = "The memory card files (saves/memcard0.mcr), in Finder: to back them up or use them in another PlayStation tool.";
-        saves.where = "Opens a Finder window."; saves.action = OpenSaves; saves.action_label = "Open";
-        t.push_back(saves);
-        OverlayOption logs = {};
-        logs.page = "Advanced"; logs.label = "Logs"; logs.help = "The game's log, in Finder (for a bug report).";
-        logs.where = "Opens a Finder window."; logs.action = OpenLogs; logs.action_label = "Open";
-        t.push_back(logs);
-    }
 
     // ------------------------------------------------------------ folders and log
     std::string g_root, g_game, g_player, g_saves, g_logs, g_cache;
@@ -446,6 +130,16 @@ namespace
                          " from " + old + " (the old name; it is left as it was)";
     }
 
+    // The folders the player chose in the installer (paths.ini in the player folder: key=value lines); the rest stay as they are
+    void ReadPaths()
+    {
+        std::ifstream in(g_root + "/paths.ini");
+        for (std::string line; std::getline(in, line);)
+            for (const auto &[key, folder] : { std::pair{ "game=", &g_game }, { "saves=", &g_saves }, { "logs=", &g_logs } })
+                if (line.rfind(key, 0) == 0 && line.size() > strlen(key) && line[strlen(key)] == '/')
+                    *folder = line.substr(strlen(key));
+    }
+
     bool MakeDirs(const char *title)
     {
         const char *home = getenv("HOME");
@@ -465,9 +159,11 @@ namespace
         g_saves = g_root + "/saves";
         g_logs = g_root + "/logs";
         g_cache = g_root + "/cache";
+        ReadPaths();
+        std::error_code error;
         for (const std::string *d : { &g_root, &g_game, &g_player, &g_saves, &g_logs, &g_cache })
-            if (mkdir(d->c_str(), 0755) != 0 && errno != EEXIST) {
-                fprintf(stderr, "[host] cannot make %s: %s\n", d->c_str(), strerror(errno));
+            if (std::filesystem::create_directories(*d, error); error) {
+                fprintf(stderr, "[host] cannot make %s: %s\n", d->c_str(), error.message().c_str());
                 return false;
             }
         return true;
@@ -490,68 +186,64 @@ namespace
     std::atomic<uint32_t> g_axes[2];        // left X, left Y, right X, right Y (0..255, 0x80 centre)
     std::atomic<uint16_t> g_trig[2];        // left trigger, right trigger (0..255)
     std::atomic<int> g_ff{ 0 };
+    std::atomic<bool> g_in_front{ true };   // the window has the keyboard (Mute in Background)
 
     enum { Select = 1 << 0, Start = 1 << 3, Up = 1 << 4, Right = 1 << 5, Down = 1 << 6, Left = 1 << 7, L2 = 1 << 8,
            R2 = 1 << 9, L1 = 1 << 10, R1 = 1 << 11, Triangle = 1 << 12, Circle = 1 << 13, Cross = 1 << 14, Square = 1 << 15 };
 
-    std::vector<SDL_Gamepad *> g_pads;      // main thread only
     std::atomic<unsigned long long> g_frames{ 0 }, g_underruns{ 0 }, g_drops{ 0 };
 
-    uint16_t KeyboardBits()
+    // The PlayStation buttons and sticks of one port, read by the game's thread once a field from the kit's input layer (it
+    // keeps short presses until they are read). The first controller is port 0; the keyboard is port 0 while there is none.
+    // On the player's controller the table PAD_TARGETS says which button gives which; the keyboard has its own table.
+    std::atomic<uint16_t> g_latency_bits{ 0 };
+    void ReadPort(int port)
     {
-        const bool *k = SDL_GetKeyboardState(nullptr);
-        struct M { SDL_Scancode sc; unsigned bit; };
-        static const M map[] = {
-            { SDL_SCANCODE_UP, Up }, { SDL_SCANCODE_DOWN, Down }, { SDL_SCANCODE_LEFT, Left }, { SDL_SCANCODE_RIGHT, Right },
-            { SDL_SCANCODE_Z, Cross }, { SDL_SCANCODE_X, Circle }, { SDL_SCANCODE_A, Square }, { SDL_SCANCODE_S, Triangle },
-            { SDL_SCANCODE_Q, L1 }, { SDL_SCANCODE_W, R1 }, { SDL_SCANCODE_1, L2 }, { SDL_SCANCODE_2, R2 },
-            { SDL_SCANCODE_RETURN, Start }, { SDL_SCANCODE_RSHIFT, Select },
-        };
-        unsigned b = 0;
-        for (const M &m : map)
-            if (k[m.sc])
-                b |= m.bit;
-        if (SDL_GetModState() & (SDL_KMOD_GUI | SDL_KMOD_ALT))     // Cmd+F, Alt+Enter: not a button press
-            b &= ~(unsigned)Start;
-        return (uint16_t)b;
+        ov::ConsoleValue v[ov::PS_COUNT];
+        const bool there = overlay_input_read_game(port, v) >= ov::PS_COUNT;
+        unsigned bits = port == 0 ? g_latency_bits.load() : 0;
+        uint32_t axes = 0x80808080u;
+        uint16_t triggers = 0;
+        if (there) {
+            const bool keys = ov::port_source(port) == ov::SRC_KEYS;
+            static const int sources[] = { ov::PS_CROSS, ov::PS_CIRCLE, ov::PS_SQUARE, ov::PS_TRIANGLE, ov::PS_L1, ov::PS_R1, ov::PS_L2,
+                                           ov::PS_R2, ov::PS_START, ov::PS_SELECT, ov::PS_L3, ov::PS_R3 };     // as SRC_*
+            for (int i = 0; i < 10; i++) {
+                const int source = keys ? i : S.button[i].load();
+                if (source < SRC_NONE && (source == SRC_LT || source == SRC_RT ? v[sources[source]].value > 62 : v[sources[source]].down))
+                    bits |= PAD_TARGETS[i].bit;
+            }
+            if (v[ov::PS_UP].down) bits |= Up;
+            if (v[ov::PS_DOWN].down) bits |= Down;
+            if (v[ov::PS_LEFT].down) bits |= Left;
+            if (v[ov::PS_RIGHT].down) bits |= Right;
+            const int x = v[ov::PS_LSTICK_X].axis, y = v[ov::PS_LSTICK_Y].axis;
+            if (S.pad == PAD_DIGITAL) {         // the others report the stick as axes
+                if (x < -14000) bits |= Left;
+                if (x > 14000) bits |= Right;
+                if (y < -14000) bits |= Up;
+                if (y > 14000) bits |= Down;
+            }
+            axes = v[ov::PS_LSTICK_X].value | (uint32_t)v[ov::PS_LSTICK_Y].value << 8 | (uint32_t)v[ov::PS_RSTICK_X].value << 16 |
+                   (uint32_t)v[ov::PS_RSTICK_Y].value << 24;
+            if (!keys)
+                triggers = (uint16_t)(v[ov::PS_L2].value | v[ov::PS_R2].value << 8);
+        }
+        g_pad[port] = (uint16_t)bits;
+        g_axes[port] = axes;
+        g_trig[port] = triggers;
     }
 
-    // The PlayStation buttons the remap table gives for the pressed gamepad sources (pressed(src) -> bool).
-    template <class F> unsigned MappedBits(F pressed)
+    // Once a field: a game that asks twice in one gets the same answer
+    void ReadPorts()
     {
-        unsigned b = 0;
-        for (int i = 0; i < kTargetN; i++) {
-            const int src = s_map[i].load();
-            if (src >= 0 && src < kSrcN && src != kSrcNone && pressed(src))
-                b |= kTargets[i].bit;
-        }
-        return b;
-    }
-
-    uint16_t GamepadBits(SDL_Gamepad *g)
-    {
-        struct M { SDL_GamepadButton b; unsigned bit; };
-        static const M map[] = {
-            { SDL_GAMEPAD_BUTTON_DPAD_UP, Up }, { SDL_GAMEPAD_BUTTON_DPAD_DOWN, Down }, { SDL_GAMEPAD_BUTTON_DPAD_LEFT, Left },
-            { SDL_GAMEPAD_BUTTON_DPAD_RIGHT, Right },
-        };
-        unsigned b = 0;
-        for (const M &m : map)
-            if (SDL_GetGamepadButton(g, m.b))
-                b |= m.bit;
-        b |= MappedBits([g](int src) {
-            if (src == kSrcLT || src == kSrcRT)
-                return SDL_GetGamepadAxis(g, src == kSrcLT ? SDL_GAMEPAD_AXIS_LEFT_TRIGGER : SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) > 8000;
-            return kSrcButton[src] != SDL_GAMEPAD_BUTTON_INVALID && SDL_GetGamepadButton(g, kSrcButton[src]);
-        });
-        int lx = SDL_GetGamepadAxis(g, SDL_GAMEPAD_AXIS_LEFTX), ly = SDL_GetGamepadAxis(g, SDL_GAMEPAD_AXIS_LEFTY);
-        if (s_padtype.load() == 0) {      // analog pads report the stick as axes (PublishPad), not as the D-pad
-            if (lx < -16000) b |= Left;
-            if (lx > 16000) b |= Right;
-            if (ly < -16000) b |= Up;
-            if (ly > 16000) b |= Down;
-        }
-        return (uint16_t)b;
+        static unsigned long long last = ~0ull;
+        const unsigned long long now = g_frames;
+        if (now == last)
+            return;
+        last = now;
+        for (int port = 0; port < 2; port++)
+            ReadPort(port);
     }
 
     // Latency test (NFSC_LATENCY="<seconds>:<hex buttons>"): the main thread presses the buttons for 0.2 s at that
@@ -606,17 +298,14 @@ namespace
         }
         for (int b = 0; b < SDL_GAMEPAD_BUTTON_COUNT; b++)
             SDL_SetJoystickVirtualButton(j, b, (mask >> b) & 1);
-        SDL_SetJoystickVirtualAxis(j, SDL_GAMEPAD_AXIS_LEFT_TRIGGER, (Sint16)(lt * 32767 / 255));
-        SDL_SetJoystickVirtualAxis(j, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, (Sint16)(rt * 32767 / 255));
+        SDL_SetJoystickVirtualAxis(j, SDL_GAMEPAD_AXIS_LEFT_TRIGGER, (Sint16)(lt * 65535 / 255 - 32768));
+        SDL_SetJoystickVirtualAxis(j, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, (Sint16)(rt * 65535 / 255 - 32768));
         SDL_UpdateJoysticks();
     }
 
     void PublishPad()
     {
         VirtualPadUpdate();
-        uint16_t p0 = KeyboardBits(), p1 = 0;
-        for (size_t i = 0; i < g_pads.size(); i++)
-            (i == 0 ? p0 : p1) |= GamepadBits(g_pads[i]);
         static const char *lat = getenv("NFSC_LATENCY");
         if (lat) {
             static uint64_t t0 = NowNs();
@@ -625,36 +314,12 @@ namespace
             uint64_t now = NowNs(), press = (uint64_t)(at * 1e9) + t0;
             if (now >= press && now < press + 200000000ull) {
                 if (!g_lat_press_ns.load()) g_lat_press_ns = now;
-                p0 |= bits;
-            }
-        }
-        g_pad[0] = p0;
-        g_pad[1] = p1;
-        // Sticks and triggers: a radial dead zone on each stick, the rest rescaled to the full range.
-        for (int port = 0; port < 2; port++) {
-            uint32_t ax = 0x80808080u;
-            uint16_t tr = 0;
-            if ((size_t)port < g_pads.size()) {
-                SDL_Gamepad *g = g_pads[port];
-                const float dz = (float)atoi(kDeadV[std::clamp(s_deadzone.load(), 0, 5)]) / 100.0f;
-                auto stick = [&](SDL_GamepadAxis xa, SDL_GamepadAxis ya, int shift) {
-                    float x = SDL_GetGamepadAxis(g, xa) / 32767.0f, y = SDL_GetGamepadAxis(g, ya) / 32767.0f;
-                    float m = std::sqrt(x * x + y * y);
-                    float k = m <= dz ? 0.0f : std::min(1.0f, (m - dz) / (1.0f - dz)) / m;
-                    auto byte = [](float v) { return (uint32_t)std::clamp((int)std::lround(128.0f + v * 127.5f), 0, 255); };
-                    ax &= ~(0xFFFFu << shift);
-                    ax |= (byte(x * k) | byte(y * k) << 8) << shift;
-                };
-                stick(SDL_GAMEPAD_AXIS_LEFTX, SDL_GAMEPAD_AXIS_LEFTY, 0);
-                stick(SDL_GAMEPAD_AXIS_RIGHTX, SDL_GAMEPAD_AXIS_RIGHTY, 16);
-                auto trig = [&](SDL_GamepadAxis a) { return (uint16_t)std::clamp(SDL_GetGamepadAxis(g, a) * 255 / 32767, 0, 255); };
-                tr = (uint16_t)(trig(SDL_GAMEPAD_AXIS_LEFT_TRIGGER) | trig(SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) << 8);
-            }
-            g_axes[port] = ax;
-            g_trig[port] = tr;
+                g_latency_bits = bits;
+            } else
+                g_latency_bits = 0;
         }
         const bool *k = SDL_GetKeyboardState(nullptr);
-        g_ff = k[SDL_SCANCODE_TAB] && !overlay_is_open() && !overlay_input_blocked();
+        g_ff = k[SDL_SCANCODE_TAB] && !overlay_input_blocked();
     }
 
     // ------------------------------------------------------------ video: triple buffer and pacing
@@ -834,7 +499,7 @@ namespace
         const double field = 1e9 * 566121.0 / PSX_CPU_HZ, per = (double)g_vs_period.load();
         int k = 0;
         const char *why = nullptr;
-        if (off || !s_vsync.load() || g_ff.load())
+        if (off || !S.vsync.load() || g_ff.load())
             why = "off";
         else if (per <= 0 || now - g_vs_t.load() > 100000000ull)
             why = "no refreshes for 100 ms";
@@ -940,14 +605,14 @@ namespace
     void PauseForOverlay()
     {
         static const bool off = getenv("NFSC_OVERLAY_NO_PAUSE") != nullptr;
-        if (off || !overlay_is_open())
+        if (off || !g_menu.load())
             return;
         const uint64_t t0 = NowNs();
         fprintf(stderr, "[host] paused for the settings at frame %llu\n", (unsigned long long)g_frames.load());
         if (g_audio)
             SDL_PauseAudioStreamDevice(g_audio);
         g_paused_fields++;
-        while (overlay_is_open()) {
+        while (g_menu.load()) {
             if (g_quit.load())
                 GameExit();
             SleepUntilNs(NowNs() + 5000000ull);
@@ -967,7 +632,7 @@ namespace
     struct GameArgs
     {
         std::string exe, disc, card;
-        int upscale = 0;   // 0: the settings' Internal Resolution (NFSC_UPSCALE), read when the game starts
+        
     } g_args;
     std::string g_fatal;
     std::mutex g_fatal_lock;
@@ -1006,51 +671,18 @@ namespace
         pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);   // the emulation thread paces the game
         HwConfig cfg = {};
         cfg.disc_path = g_args.disc.c_str();
-        // Read here, not in ParseArgs: the saved Internal Resolution reaches NFSC_UPSCALE only when the overlay loads
-        // settings.ini (after ParseArgs). Read earlier, a saved 4x started at 1x/2x until the row was changed.
-        cfg.upscale = g_args.upscale ? g_args.upscale : ScaleFor(EnvInt("NFSC_UPSCALE", 4, 1, 8));
-        fprintf(stderr, "[host] internal resolution %dx\n", cfg.upscale);
-        cfg.dither = getenv("NFSC_DITHER") ? atoi(getenv("NFSC_DITHER")) != 0 : 1;   // the game's row sets it at start
+        const bool hardware = !S.software;
+        cfg.upscale = hardware ? 1 : std::min(S.scale.load(), 4);      // the emulated chip draws the picture up to 4x; 8x ran at 34 fps (2026-12-04)
+        cfg.dither = S.dither;
+        fprintf(stderr, "[host] renderer %s, internal resolution %dx\n", hardware ? "hardware" : "software", hardware ? S.scale.load() : cfg.upscale);
         if (!g_args.card.empty())
             cfg.memcard_path[0] = g_args.card.c_str();
-        if (swan_enabled()) {
-            // The hardware renderer draws the picture at the chosen resolution; Beetle's software GPU stays at 1x for
-            // the CPU's VRAM reads and the console's timing.
-            g_swan.scale = cfg.upscale;
-            g_swan.msaa = EnvInt("NFSC_HW_MSAA", 1, 1, 4);
-            g_swan.true_color = !cfg.dither;
-            g_swan.scaled_dither = 1;
-            g_swan.filter = EnvInt("NFSC_HW_FILTER", 0, 0, 3);
-            g_swan.pgxp = EnvInt("NFSC_PGXP", 1, 0, 1);
-            g_swan.pgxp_texture = g_swan.pgxp;
-            cfg.upscale = 1;
-        }
         if (hw_init(&cfg)) {
             Fatal("The hardware did not start (disc " + g_args.disc + ").");
             g_game_stopped = 1;
             return nullptr;
         }
-        if (swan_enabled()) {
-            swan_set_vram_source(hw_gpu_vram);
-            if (swan_start(&g_swan)) {
-                static HwGpuShadow shadow = {
-                    swan_write, swan_field_end,
-                    [](int factor) { g_swan.scale = factor; swan_configure(&g_swan); },
-                    [](int on) { g_swan.true_color = !on; swan_configure(&g_swan); },
-                    nullptr,
-                };
-                shadow.precise_vertex = swan_pgxp_record;   // the Precise Vertices row turns them on and off
-                shadow.precise_wanted = swan_pgxp_wanted;
-                shadow.busy = swan_busy;
-                swan_set_hud_marks(hw_hud_marked);   // widescreen 2D placement (the game marks its HUD packets)
-                swan_set_hud_keep(hw_hud_keep);      // and the 4:3 ranges of its edge fill
-                hw_set_gpu_shadow(&shadow);
-            } else {
-                Fatal("The hardware renderer did not start. Choose Renderer: Software in the settings (F1).");
-                g_game_stopped = 1;
-                return nullptr;
-            }
-        }
+        gpu_start();
         PsxExeInfo exe;
         if (psx_load_exe(g_args.exe.c_str(), &exe)) {
             Fatal("The game's executable could not be loaded (" + g_args.exe + ").");
@@ -1067,6 +699,7 @@ namespace
 
     // ------------------------------------------------------------ the main thread
     SDL_Window *g_window;
+    std::atomic<uint64_t> g_display_pixels{ 0 };    // width << 32 | height
 
     void SetFullscreen(int on)
     {
@@ -1092,7 +725,7 @@ namespace
             if (!strcmp(a, "--exe") && v) { g_args.exe = v; i++; }
             else if (!strcmp(a, "--disc") && v) { g_args.disc = v; i++; }
             else if (!strcmp(a, "--card") && v) { g_args.card = v; i++; }
-            else if (!strcmp(a, "--upscale") && v) { g_args.upscale = std::max(1, std::min(8, atoi(v))); i++; }
+            else if (!strcmp(a, "--upscale") && v) { S.scale = std::max(1, std::min(8, atoi(v))); i++; }
             else if (a[0] != '-' && pos == 0) { g_args.exe = a; pos++; }
             else if (a[0] != '-' && pos == 1) { g_args.disc = a; pos++; }
             else if (!strncmp(a, "-psn_", 5)) {}           // Finder's launch argument
@@ -1105,15 +738,7 @@ namespace
 
 extern "C" {
 
-int host_add_option(const OverlayOption *opt)
-{
-    if (g_started || !opt)
-        return -1;
-    g_user.push_back(*opt);
-    return 0;
-}
-
-void host_set_about(const char *const *lines) { g_about_extra = lines; }
+int host_add_row(const OverlayRow *row) { return row ? rows_add(*row), 0 : -1; }
 
 const char *host_dir(const char *which)
 {
@@ -1144,33 +769,17 @@ void host_get_stats(HostStats *out)
 // ---- the overlay's host part (main thread)
 void overlay_host_fullscreen(int on) { SetFullscreen(on); }
 void overlay_host_quit(void) { g_quit = 1; }
-
-// ---- the overlay's tables
-const OverlayOption *overlay_game_options(int *count)
+void overlay_host_pause(int paused) { g_menu = paused; }
+void overlay_host_cursor(int shown)     // SDL hides the pointer only where the mouse moves next
 {
-    *count = (int)g_table.size();
-    return g_table.data();
+    ((void (*)(id, SEL, BOOL))objc_msgSend)((id)objc_getClass("NSCursor"), sel_registerName("setHiddenUntilMouseMoves:"), !shown);
 }
-
-const char *overlay_game_title(void) { return g_title.c_str(); }
-
-const char *const *overlay_game_about(void)
+int overlay_host_display_pixels(int *width, int *height)
 {
-    static std::vector<const char *> lines;
-    if (lines.empty()) {
-        static const char *const own[] = {
-            "Free software under the GPL-3.0-or-later, with no warranty. See NOTICE for the projects it is built on.",
-            "Unofficial fan project. Your own disc, built on your Mac.",
-        };
-        static std::string head = g_title + " for Mac v" NFSC_PORT_VERSION " (" NFSC_PORT_COMMIT "), built " __DATE__ ", macOS arm64";
-        lines.push_back(head.c_str());
-        for (const char *l : own)
-            lines.push_back(l);
-        for (const char *const *e = g_about_extra; e && *e; e++)
-            lines.push_back(*e);
-        lines.push_back(nullptr);
-    }
-    return lines.data();
+    const uint64_t size = g_display_pixels;
+    *width = (int)(size >> 32);
+    *height = (int)(uint32_t)size;
+    return size != 0;
 }
 
 // ---- the callbacks of psx_hw.h (game thread)
@@ -1178,6 +787,7 @@ void host_video_frame(const uint32_t *pixels, int w, int h, int pitch_px)
 {
     if (g_quit.load())
         GameExit();
+    gpu_software_settings();
     {   // tests: NFSC_TRACE_AUDIO also logs fields that came more than 40 ms after the last one
         static uint64_t last;
         const uint64_t t = NowNs();
@@ -1196,7 +806,7 @@ void host_video_frame(const uint32_t *pixels, int w, int h, int pitch_px)
     s.n = g_frames.load() + 1;
     s.refresh = g_vs_locked.load() ? g_field_refresh : 0;
     s.ho = hw_handover_id();
-    s.seq = swan_enabled() ? swan_published_seq() : 0;
+    s.seq = gpu_published();
     s.newpic = hw_handover_fresh;
     if (getenv("NFSC_LATENCY") && !g_lat_resp_ns.load()) {
         uint64_t hsh = FrameHash(pixels, w, h, pitch_px);
@@ -1245,6 +855,7 @@ void host_video_frame(const uint32_t *pixels, int w, int h, int pitch_px)
             work_n = work_sum = work_max = 0;
         }
     }
+    overlay_drain_game_jobs();
     PauseForOverlay();
     Pace();
     if (trace_load) work_t0 = NowNs();
@@ -1253,21 +864,21 @@ void host_video_frame(const uint32_t *pixels, int w, int h, int pitch_px)
 // 120 fps (psx_hw.h hw_present_mid): only when each field shows for two refreshes (a 120 Hz display, locked for 1 s).
 int host_mid_wanted(void)
 {
-    return s_vsync.load() && !g_ff.load() && g_vs_locked.load() && g_vs_k.load() == 2 && g_vs_steady.load() >= 60;
+    return S.vsync.load() && !g_ff.load() && g_vs_locked.load() && g_vs_k.load() == 2 && g_vs_steady.load() >= 60;
 }
 
 // The hardware renderer has just published the picture on display in the middle of a field: shown one refresh before
 // the field's own picture (refresh - 1 + lead). Not waited for: the presenter takes it before the field's own slot.
 void host_video_mid(void)
 {
-    if (!swan_enabled())
+    if (!gpu_published())
         return;
     {
         std::lock_guard<std::mutex> l(g_slot_lock);
         if (g_mid.pending)
             g_mid_dropped++;
         g_mid.ho = hw_handover_id();
-        g_mid.seq = swan_published_seq();
+        g_mid.seq = gpu_published();
         g_mid.wide = hw_widescreen();
         g_mid.refresh = g_vs_locked.load() && g_field_refresh ? g_field_refresh - 1 : 0;
         g_mid.pending = true;
@@ -1324,7 +935,7 @@ void host_audio_samples(const int16_t *stereo, int frames)
     // test tap records. tests: NFSC_AUDIO_TAP=<path> appends them as raw 16-bit stereo at 44.1 kHz.
     static std::vector<int16_t> out;
     out.resize((size_t)frames * 2);
-    const int vol = s_volume.load();
+    const int vol = S.mute.load() || (S.mute_background.load() && !g_in_front.load()) ? 0 : S.volume.load();
     for (size_t k = 0; k < out.size(); k++)
         out[k] = (int16_t)((int32_t)stereo[k] * vol / 100);
     static FILE *tap = getenv("NFSC_AUDIO_TAP") ? fopen(getenv("NFSC_AUDIO_TAP"), "wb") : nullptr;
@@ -1351,6 +962,7 @@ uint16_t host_pad_buttons(int port)
             p = *end == ',' ? end + 1 : end;
         }
     }
+    ReadPorts();
     uint16_t v = (uint16_t)(g_pad[port].load() | scripted);
     if (port == 0 && v && g_lat_press_ns.load() && !g_lat_read_ns.load())
         g_lat_read_ns = NowNs();
@@ -1359,16 +971,16 @@ uint16_t host_pad_buttons(int port)
 
 static int g_negcon_gas = 1;
 void host_set_negcon_gas(int button) { g_negcon_gas = button == 2 ? 2 : 1; }
-void host_offer_analog_pad(void) { g_pad_types = 3; }
+void host_offer_analog_pad(void) { rows_offer_dualshock(); }
 
 int host_pad_analog(int port, uint8_t a[4])
 {
-    const int type = s_padtype.load() == 1 ? 2 : s_padtype.load() == 2 ? 1 : 0;   // kPadType order -> psx_hw.h type
+    const int kind = S.pad, type = kind == PAD_NEGCON ? 2 : kind == PAD_DUALSHOCK ? 1 : 0;   // psx_hw.h
     if (port < 0 || port > 1 || !type)
         return 0;
+    const uint16_t b = host_pad_buttons(port);      // reads the port first
     uint32_t ax = g_axes[port].load();
     uint16_t tr = g_trig[port].load();
-    const uint16_t b = host_pad_buttons(port);
     if (overlay_input_blocked()) {
         ax = 0x80808080u;
         tr = 0;
@@ -1425,12 +1037,12 @@ int host_main(int argc, char **argv, const char *game_title)
     fprintf(stderr, "[host] %s, player folder %s\n", g_title.c_str(), g_root.c_str());
     if (!g_migrate_note.empty())
         fprintf(stderr, "%s\n", g_migrate_note.c_str());
-    ParseArgs(argc, argv);
-
-    g_started = true;
-    BuildTable();
+    rows_set_title(g_title);
+    if (settings_translate_old(g_player))
+        fprintf(stderr, "[host] settings of version 0.1.0 taken over (the old file: settings-0.1.ini)\n");
+    ov::core_set_player_dir(g_root);
     overlay_settings_load();
-    StateFromEnv();
+    ParseArgs(argc, argv);
 
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
     SDL_SetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, "512");
@@ -1441,8 +1053,8 @@ int host_main(int argc, char **argv, const char *game_title)
         return 1;
     }
     VirtualPadAttach();
-    SDL_WindowFlags flags = SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
-    if (EnvChoice("NFSC_FULLSCREEN", k01, 2, 0))
+    SDL_WindowFlags flags = SDL_WINDOW_METAL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
+    if (S.fullscreen)
         flags |= SDL_WINDOW_FULLSCREEN;
     int win_w = 960, win_h = 720;   // tests: NFSC_WINDOW_SIZE=WxH (points)
     if (const char *ws = getenv("NFSC_WINDOW_SIZE"))
@@ -1453,8 +1065,8 @@ int host_main(int argc, char **argv, const char *game_title)
         fprintf(stderr, "[host] window: %s\n", SDL_GetError());
         return 1;
     }
-    if (!vkr_init(g_window)) {
-        g_fatal = "Vulkan (MoltenVK) did not start. See the log.";
+    if (!ps1::screen_open(g_window) || (!S.software && !gpu_open())) {
+        g_fatal = "Metal did not start. See the log.";
         ShowFatal();
         return 1;
     }
@@ -1477,51 +1089,29 @@ int host_main(int argc, char **argv, const char *game_title)
 
     const double exit_after = getenv("NFSC_EXIT_AFTER") ? atof(getenv("NFSC_EXIT_AFTER")) : 0;
     const uint64_t t_start = NowNs();
-    uint64_t fps_t = t_start, fps_n = 0, log_t = t_start, mouse_t = t_start;
-    bool cursor_shown = true;
+    uint64_t fps_t = t_start, fps_n = 0, log_t = t_start;
     while (!g_quit.load()) {
         SDL_Event e;
         while (SDL_PollEvent(&e)) {
-            if (e.type == SDL_EVENT_MOUSE_MOTION || e.type == SDL_EVENT_MOUSE_BUTTON_DOWN)
-                mouse_t = NowNs();
             if (e.type == SDL_EVENT_QUIT || e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) {
                 g_quit = 1;
                 continue;
             }
-            if (e.type == SDL_EVENT_GAMEPAD_ADDED) {
-                if (SDL_Gamepad *g = SDL_OpenGamepad(e.gdevice.which)) {
-                    g_pads.push_back(g);
-                    fprintf(stderr, "[host] controller: %s\n", SDL_GetGamepadName(g));
-                }
-                continue;
-            }
-            if (e.type == SDL_EVENT_GAMEPAD_REMOVED) {
-                SDL_Gamepad *g = SDL_GetGamepadFromID(e.gdevice.which);
-                for (size_t i = 0; i < g_pads.size(); i++)
-                    if (g_pads[i] == g)
-                        g_pads.erase(g_pads.begin() + (long)i--);
-                if (g) {
-                    fprintf(stderr, "[host] controller removed\n");
-                    SDL_CloseGamepad(g);
-                }
-                continue;
-            }
+            if (e.type == SDL_EVENT_WINDOW_FOCUS_GAINED || e.type == SDL_EVENT_WINDOW_FOCUS_LOST)
+                g_in_front = e.type == SDL_EVENT_WINDOW_FOCUS_GAINED;
+            if (e.type == SDL_EVENT_GAMEPAD_ADDED)
+                fprintf(stderr, "[host] controller: %s\n", SDL_GetGamepadNameForID(e.gdevice.which));
+            if (e.type == SDL_EVENT_GAMEPAD_REMOVED)
+                fprintf(stderr, "[host] controller removed\n");
             if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat &&
                 ((e.key.scancode == SDL_SCANCODE_F && (e.key.mod & SDL_KMOD_GUI)) ||
                  ((e.key.scancode == SDL_SCANCODE_RETURN || e.key.scancode == SDL_SCANCODE_KP_ENTER) && (e.key.mod & SDL_KMOD_ALT)))) {
                 SetFullscreen(!(SDL_GetWindowFlags(g_window) & SDL_WINDOW_FULLSCREEN));
                 continue;
             }
-            if (overlay_event(&e))
-                continue;
+            overlay_sdl_event(&e);
         }
         overlay_main_tick();
-        // The mouse pointer shows while it moves or the menu is open; 2 s still: hidden.
-        bool want_cursor = overlay_is_open() || NowNs() - mouse_t < 2000000000ull;
-        if (want_cursor != cursor_shown) {
-            want_cursor ? SDL_ShowCursor() : SDL_HideCursor();
-            cursor_shown = want_cursor;
-        }
         PublishPad();
 
         static int last_wide;
@@ -1549,7 +1139,7 @@ int host_main(int argc, char **argv, const char *game_title)
                 cur_refresh = f.refresh; cur_ho = f.ho; cur_seq = f.seq; cur_wide = f.wide; cur_new = f.newpic; cur_n = f.n;
             }
         }
-        // The FPS readout, twice a second: new pictures presented (real and in-between, the game's flips and the
+        // The log's FPS readout, twice a second (the meter on the picture is the picture layer's own): new pictures presented (real and in-between, the game's flips and the
         // mid-field ones), at most one per hand-over, so never more than the display shows. Until 2026-12-08 it counted
         // the game's display-start writes: a pause menu that flips many times a field read 436-1546.
         static unsigned long long pics_shown;
@@ -1564,16 +1154,16 @@ int host_main(int argc, char **argv, const char *game_title)
             g_fps_bits = b;
             static const bool trace = getenv("NFSC_TRACE_PICTURES") != nullptr;
             static unsigned long long flips_n;
+            const unsigned long long flips = __atomic_load_n(&hw_display_flips, __ATOMIC_RELAXED);      // the game's thread counts
             if (trace)      // the readout, and what the readout before 2026-12-08 showed (display-start writes)
                 fprintf(stderr, "fps t %.3f readout %.1f flips/s %.1f mid-dropped %llu\n", now / 1e6, fps,
-                        (double)(hw_display_flips - flips_n) * 1e9 / (double)(now - fps_t), g_mid_dropped.load());
-            flips_n = hw_display_flips;
+                        (double)(flips - flips_n) * 1e9 / (double)(now - fps_t), g_mid_dropped.load());
+            flips_n = flips;
             fps_n = n;
             fps_t = now;
         }
-        // Test hook: NFSC_TEST_SET="frame:key=value,key=value;+ms:...;..." changes settings rows (settings.ini keys and
-        // values) at those game frames, or "+ms" after the previous entry by the clock, as the overlay does (not saved;
-        // under the queue lock, as overlay_present_vulkan).
+        // Test hook: NFSC_TEST_SET="frame:key=value,key=value;+ms:...;..." changes settings rows (their keys, or the lower case
+        // names of version 0.1.0, and values) at those game frames, or "+ms" after the previous entry by the clock, as the overlay does (not saved).
         static const char *test_set = getenv("NFSC_TEST_SET");
         static int test_next;
         static uint64_t test_last_ns;
@@ -1592,26 +1182,20 @@ int host_main(int argc, char **argv, const char *game_title)
                     size_t c = kvs.find(',', s);
                     if (c == std::string::npos) c = kvs.size();
                     std::string kv = kvs.substr(s, c - s), k = kv.substr(0, kv.find('=')), v = kv.substr(kv.find('=') + 1);
-                    for (const OverlayOption &o : g_table)
-                        for (int i = 0; o.key && o.apply && i < o.n; i++)
-                            if (k == o.key && v == o.values[i]) {
-                                fprintf(stderr, "[host] test: frame %llu %s=%s\n", (unsigned long long)g_frames.load(), o.key, o.values[i]);
-                                if (swan_enabled()) swan_queue_lock();
-                                o.apply(i, 0);
-                                if (swan_enabled()) swan_queue_unlock();
-                            }
+                    if (!k.empty() && islower((unsigned char)k[0])) {
+                        for (char &ch : k) ch = (char)toupper((unsigned char)ch);
+                        k = "NFSC_" + k;
+                    }
+                    int choice = 0;
+                    if (const OverlayRow *r = rows_find(k.c_str(), v.c_str(), &choice)) {
+                        fprintf(stderr, "[host] test: frame %llu %s=%s\n", (unsigned long long)g_frames.load(), r->key, v.c_str());
+                        r->apply(choice, 0);
+                    }
                     s = c + 1;
                 }
                 break;
             }
             p = *end ? end + 1 : end;
-        }
-        char fps_text[32] = "";
-        if (s_fps.load()) {
-            double fps;
-            uint64_t b = g_fps_bits;
-            memcpy(&fps, &b, sizeof b);
-            snprintf(fps_text, sizeof fps_text, "%.1f FPS", fps);
         }
         // Test hook: NFSC_SHOT_FRAMES="n,n,..." writes the window at those game frames to NFSC_SHOT_DIR/frame_<n>.bmp
         // (same frames with different settings give A/B pairs).
@@ -1627,20 +1211,27 @@ int host_main(int argc, char **argv, const char *game_title)
                 shot_path = shot;
             }
         }
-        VkrParams p = { s_aspect, s_filter, s_crt, s_vsync, s_sharpen, s_bloom, s_color, shot_path,
-                        px ? cur_wide : last_wide, fps_text[0] ? fps_text : nullptr };
-        p.pic_seq = cur_seq;
-        p.trace_ho = px ? cur_ho : 0;
-        p.fxaa = s_fxaa; p.vignette = s_vignette;
-        p.chroma = s_chroma; p.grain = s_grain; p.deband = s_deband; p.flare = s_flare;
-        p.brightness = s_bright - 3; p.contrast = s_contrast - 3; p.saturation = s_sat - 3; p.gamma = s_gamma - 3;
+        static int lines;                 // a mid-field picture has the lines of the field before
+        if (px && h > 1) lines = h;
+        ps1::Shown picture;
+        if (px && cur_seq)
+            picture.texture = gpu_picture(cur_seq), picture.lines = lines;
+        else if (px)
+            picture.pixels = px, picture.width = w, picture.height = h;
+        picture.wide = px ? cur_wide : last_wide;
+        picture.shot = shot_path;
+        static const bool trace_pictures = getenv("NFSC_TRACE_PICTURES") != nullptr;
+        picture.trace = trace_pictures && px ? cur_ho : 0;
+        picture.fresh = px && cur_new;
+        picture.fps = S.fps_counter.load();
+        picture.fps_corner = S.fps_corner.load(), picture.fps_size = S.fps_size.load();
         if (px) last_wide = cur_wide;
         // Locked: a new picture is shown on a fixed refresh after the one its field started on (NFSC_PRESENT_LEAD,
-        // default: refreshes per field), through VK_GOOGLE_display_timing, so the time it took to make does not move
+        // default: refreshes per field), with a time (CAMetalDrawable presentAtTime), so the time it took to make does not move
         // it. Without that, a picture finished near a refresh showed one refresh early or late now and then (about one
         // in seven at 120 Hz, measured with the display's own present times).
         // When pictures still reach the screen late (more than 5 % of 120 timed presents a refresh later than the others,
-        // from the display's own present times: vkr_present_feedback), the lead grows by one refresh: the picture is made
+        // from the display's own present times: screen_feedback), the lead grows by one refresh: the picture is made
         // in time but the GPU work behind it does not finish by then. Measured 2026-12-06, NFS II at 60 fps with the
         // hardware renderer at 4x + xBR + MSAA 2x, 120 Hz: the present call came 22 ms early, yet 37 % of pictures showed
         // a refresh late, so the next one followed one refresh after it (8 and 25 ms instead of 16.7: a jerk many times a
@@ -1653,21 +1244,21 @@ int host_main(int argc, char **argv, const char *game_title)
         if (px && cur_refresh && g_vs_k.load() && g_vs_tick_ns.load()) {
             const int64_t lead = lead_env >= 0 ? lead_env : g_vs_k.load() + lead_extra;
             const int64_t ahead = (int64_t)(cur_refresh + lead) - (int64_t)g_vs_tick_n.load();
-            p.present_at = (unsigned long long)((int64_t)g_vs_tick_ns.load() + ahead * (int64_t)g_vs_period.load());
+            picture.at = (uint64_t)((int64_t)g_vs_tick_ns.load() + ahead * (int64_t)g_vs_period.load());
         }
         // Locked at two or more refreshes per field (120 Hz), only new pictures are presented: the in-between presents
         // repeated the same picture and its post-processing and queued behind the hardware renderer's work, so with heavy
         // settings the presenter missed refreshes (94 of 120 a second, measured). Between pictures it waits for the next
         // one. The overlay, while open, is presented every refresh.
         static const bool present_all = getenv("NFSC_PRESENT_ALL") != nullptr;   // tests: present every refresh
-        const bool skip = !present_all && !px && g_vs_locked.load() && g_vs_k.load() >= 2 && s_vsync.load() && !overlay_is_open();
+        const bool skip = !present_all && !px && g_vs_locked.load() && g_vs_k.load() >= 2 && S.vsync.load() && !g_menu.load();
         if (skip) {
             std::unique_lock<std::mutex> l(g_slot_lock);
             g_fresh_cv.wait_for(l, std::chrono::milliseconds(4), [] { return g_fresh || g_mid.pending; });
         } else {
-            vkr_frame(px, w, h, p);
+            ps1::screen_show(picture, host_look());
             unsigned shown, late;
-            vkr_present_feedback(&shown, &late);
+            ps1::screen_feedback(&shown, &late);
             fb_shown += shown;
             fb_late += late;
             if (fb_shown >= 120) {
@@ -1679,7 +1270,7 @@ int host_main(int argc, char **argv, const char *game_title)
             }
         }
         static const bool by_present = getenv("NFSC_LOCK_BY_PRESENT") != nullptr;
-        if (by_present && !skip && s_vsync.load()) {
+        if (by_present && !skip && S.vsync.load()) {
             static int64_t presents;
             const uint64_t keep = g_vs_period.load();
             RefreshTick(++presents, keep, 0);
@@ -1687,6 +1278,9 @@ int host_main(int argc, char **argv, const char *game_title)
         static uint64_t follow_t;
         if (now - follow_t > 1000000000ull) {
             follow_t = now;
+            const SDL_DisplayMode *m = SDL_GetDesktopDisplayMode(SDL_GetDisplayForWindow(g_window));
+            if (m)
+                g_display_pixels = (uint64_t)(m->w * m->pixel_density) << 32 | (uint32_t)(m->h * m->pixel_density);
             FollowDisplay(g_window);
         }
         // Test hook: NFSC_TRACE_PRESENT=1 prints, per refresh, the time after the present, the game frame and the game's
@@ -1704,7 +1298,7 @@ int host_main(int argc, char **argv, const char *game_title)
             g_lat_resp_ns = 0;
             g_lat_resp_frame = UINT64_MAX;
         }
-        if (!s_vsync.load())
+        if (!S.vsync.load())
             SDL_Delay(1);       // no vsync: do not spin
         if (now - log_t > 10000000000ull && (g_underruns || g_drops)) {
             log_t = now;
@@ -1728,17 +1322,17 @@ int host_main(int argc, char **argv, const char *game_title)
     fflush(stderr);
     if (stopped)
         pthread_join(g_thread, nullptr);
-    vkr_shutdown(stopped);
-    if (g_audio)
+    ps1::screen_close();
+    if (stopped)
+        gpu_close();
+    if (g_audio && stopped)             // else the game's thread may still be in it
         SDL_DestroyAudioStream(g_audio);
-    for (SDL_Gamepad *g : g_pads)
-        SDL_CloseGamepad(g);
-    SDL_DestroyWindow(g_window);
-    SDL_Quit();
     if (!stopped) {
         fflush(stdout);
         _exit(g_exit_code);
     }
+    SDL_DestroyWindow(g_window);
+    SDL_Quit();
     return g_exit_code;
 }
 

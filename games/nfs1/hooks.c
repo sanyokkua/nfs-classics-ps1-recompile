@@ -525,9 +525,48 @@ static int anchor_ok;
 static int32_t anchor_v;
 static int64_t anchor_t;
 
+/* (the camera's track slice): sorts the cars into the slices ahead of the camera; one behind it is not drawn. A car counts
+ * for the slice before its own while it is less than 2.6 m into it. When the camera has just entered that slice, a car
+ * beside it is behind it for a moment, in plain view: at 60 and 120 pictures a second one picture without the car. In those
+ * pictures a car in the camera's own slice stays in it. Original keeps the game's rule (and its blink). */
+void f_800517d4(void)
+{
+    const int32_t slice = (int32_t)R.r[4];
+    rec_800517d4();
+    if (!in_render) return;
+    for (int i = 0; i < RAMW(0x8010d1d4) && i < kCarsMax; i++) {
+        const uint32_t c = (uint32_t)RAMW(0x8010c720u + 4u * i);
+        if (RAMW(c + 0x48) != slice || RAMW(c + 0x344) == slice) continue;
+        RAMW(c + 0x344) = slice;
+        psx_ram[0x100CEC] = 1;                      /* this slice has a car */
+    }
+}
+
+/* tests: NFSC_STEP_KEYS="step:buttons,..." (hexadecimal, PlayStation bits) holds these buttons from those sim steps on, so
+ * that two builds whose loading takes a different time still get the same input at the same step. */
+static void step_keys(void)
+{
+    static const char *script = (const char *)1;
+    if (script == (const char *)1) script = getenv("NFSC_STEP_KEYS");
+    if (!script) return;
+    unsigned held = 0;
+    for (const char *p = script; *p;) {
+        char *e;
+        const long from = strtol(p, &e, 10);
+        if (*e != ':' || from > RAMW(GP + 0x40)) break;
+        held = (unsigned)strtoul(e + 1, &e, 16);
+        p = *e == ',' ? e + 1 : e;
+    }
+    hw_test_buttons = (uint16_t)held;
+    const uint16_t raw = (uint16_t)~held;
+    memcpy(psx_ram + 0xF7B3E, &raw, 2);     /* the kernel's pad buffer */
+    memcpy(psx_ram + 0x10527E, &raw, 2);    /* the game's copy */
+}
+
 /* The sim step: remember the state it leaves. */
 void f_80017ff4(void)
 {
+    step_keys();
     rec_80017ff4();
     {   /* tests: NFSC_STEPDUMP="step,step,...:dir" writes RAM after those sim steps to dir/step_<n>.bin (state compares
          * between frame-rate modes at equal sim steps, never inside a render) */
@@ -604,16 +643,41 @@ static int confident(const Snap *a, const Snap *b)
     return d >= (da < db ? da : db) - 128.0 && d <= (da > db ? da : db) + 128.0;   /* 1/256 m units */
 }
 
+/* NFSC_TRACE_CARS=1: after each race picture, the cars within 12 m of the camera as the picture drew them: the slice the
+ * render sorted them by minus the camera's (below 0: not drawn), camera-space x and z (1/128 m; drawn from z = 38). */
+static void trace_cars(void)
+{
+    static int on = -1;
+    if (on < 0) on = getenv("NFSC_TRACE_CARS") != NULL;
+    const uint32_t cam = (uint32_t)RAMW(0x800f7e24);
+    if (!on || !in_race || (cam & 0xFFE00000u) != 0x80000000u) return;
+    fprintf(stderr, "cam: field %llu step %d slice %d; steps %d %d %d, their camera slices %d %d %d\n", (unsigned long long)hw_fields, RAMW(GP + 0x40), RAMW(cam + 0x3C),
+            hist[2].step, hist[1].step, hist[0].step, hist[2].cam_slice, hist[1].cam_slice, hist[0].cam_slice);
+    for (int i = 0; i < RAMW(0x8010d1d4) && i < kCarsMax; i++) {
+        const uint32_t c = (uint32_t)RAMW(0x8010c720u + 4u * i);
+        if ((c & 0xFFE00000u) != 0x80000000u) continue;
+        int32_t d[3];
+        for (int k = 0; k < 3; k++) d[k] = (RAMW(c + 4u * k) - RAMW(cam + 0x14 + 4u * k)) >> 9;
+        if (abs(d[0]) > 1536 || abs(d[2]) > 1536) continue;
+        fprintf(stderr, "cars: field %llu step %d car %d slice %d (own %d) along %.2f x %d z %d far model %d\n",
+                (unsigned long long)hw_fields, RAMW(GP + 0x40), i, RAMW(c + 0x344) - RAMW(cam + 0x3C),
+                RAMW(c + 0x48) - RAMW(cam + 0x3C), RAMW(c + 0x3A0) / 65536.0, RAMW(c + 0x394), RAMW(c + 0x39C),
+                RAMW(c + 0x7C4));
+    }
+}
+
 /* Render one picture with the state blended from a to b at q16 (a NULL: the newest step's own state). */
 static void render_at(const Snap *a, const Snap *b, int q16)
 {
-    /* The render also advances GP+0x858 (a counter, reset by a view change) and GP+0x15A0 (an accumulator, about +20
-     * per render), and the simulation reads both (found 2026-12-09: left to advance on every render, they made the
-     * player's car leave the Original's path at step 994 of an 8-car Single Race at 60 fps). Each render of a step
-     * sees the values the step's first render saw, and after it they are put back: the race and every picture see what
-     * the Original's one render per step sees. */
+    /* The render also advances GP+0x858 (a counter, reset by a view change), and the simulation reads it (found
+     * 2026-12-09: left to advance on every render, it made the player's car leave the Original's path at step 994 of an
+     * 8-car Single Race at 60 fps). Each render of a step sees the value the step's first render saw, and after it it is
+     * put back: the race and every picture see what the Original's one render per step sees.
+     * GP+0x15A0 must NOT be put back: it numbers the road and wall pieces the render splits, and a piece's new corners
+     * carry that number so its neighbour triangles share them. Set back, a later picture met the same number and took
+     * corners of the picture before: walls and road stretched over the view for one picture. */
     static const uint32_t keep[] = { GP + 0x1578, GP + 0x1608, 0x80105210u, GP + 0x410, GP + 0x928, GP + 0x90c, GP + 0x910,
-                                     GP + 0x858, GP + 0x15A0 };
+                                     GP + 0x858 };
     enum { kFirstSeen = 7 };   /* keep[] from here: set to the first render's values before each extra render */
     static int32_t first_seen[sizeof keep / sizeof keep[0] - kFirstSeen];
     /* Each car's render-side words (+0x344..+0x364, +0x394, +0x398: smoothed values for the wheel and the dash, written
@@ -648,6 +712,7 @@ static void render_at(const Snap *a, const Snap *b, int q16)
     psx_cpi4 = 1;
     rec_80048574();
     psx_cpi4 = cpi;
+    trace_cars();
     if (a && !confident(a, b)) { st.fails++; fail_step = b->step; }
     undo_all();
     if (extra) {

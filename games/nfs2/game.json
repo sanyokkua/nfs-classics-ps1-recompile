@@ -1,0 +1,28 @@
+{
+  "schema": 1,
+  "id": "nfs2",
+  "title": "Need for Speed II (PS1)",
+  "full_title": "Need for Speed II (PS1)",
+  "prefix": "NFSC",
+  "bundle_id": "io.github.sanyokkua.nfs-classics-ps1.nfs2",
+  "category": "public.app-category.racing-games",
+  "ready": true,
+  "not_ready_message": "",
+  "serial": "SLUS-00276",
+  "edition": "USA (SLUS-00276)",
+  "exe_name": "SLUS_002.76",
+  "exe_sha1": "858fcbe5f4759bdab465020938267517e30a5c3a",
+  "overlays": {
+    "FRONT.BIN": "56b749b516b714e242122f327f0b61865c749e76"
+  },
+  "other_boot": [],
+  "icon": {
+    "file": "ZZTITLE.PSH",
+    "image": "back",
+    "crop": [128, 0, 256]
+  },
+  "frameworks": ["libSDL3.0.dylib"],
+  "copy": ["FRONT.BIN", "LICENSEA.DAT", "MOVIES", "SLUS_002.76", "SYSTEM.CNF"],
+  "data_files": ["Z*.BIN", "Z*.BNK", "Z*.CAN", "Z*.COL", "Z*.DAT", "Z*.DES", "Z*.ENG", "Z*.FRE", "Z*.GEO", "Z*.GER", "Z*.HRZ", "Z*.ITA", "Z*.LGT", "Z*.MAP", "Z*.MET", "Z*.MOP", "Z*.MUS", "Z*.PAD", "Z*.PFN", "Z*.PSB", "Z*.PSE", "Z*.PSH", "Z*.QAL", "Z*.QAS", "Z*.QDA", "Z*.QPL", "Z*.QPS", "Z*.QQS", "Z*.SE", "Z*.SHW", "Z*.SJH", "Z*.SPA", "Z*.SWE", "Z*.TRJ", "Z*.TRK", "Z*.TRM", "Z*.TXT", "Z*.VIV", "*.cue", "SLUS_*"],
+  "space_needed_mb": 1100
+}

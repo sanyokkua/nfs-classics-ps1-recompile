@@ -13,6 +13,7 @@
 #include "psx_cpu.h"
 #include "psx_bios.h"
 #include "psx_hw.h"
+#include "gpu_record.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -237,6 +238,8 @@ int main(int argc, char **argv) {
     }
     clock_gettime(CLOCK_MONOTONIC, &t0);
     if (hw_init(&cfg)) return 1;
+    const HwGpuShadow *recorder = gpu_record(NULL);
+    if (recorder) hw_set_gpu_shadow(recorder);
     PsxExeInfo exe;
     if (psx_load_exe(argv[1], &exe)) return 1;
     bios_init();

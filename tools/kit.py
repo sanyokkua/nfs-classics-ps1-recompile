@@ -1,67 +1,97 @@
-#!/usr/bin/env python3
-# SPDX-License-Identifier: GPL-3.0-or-later
-"""The installer's build kit from a game-free release build: the runtime as static libraries, no game code.
+#!/usr/bin/python3 -IB
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 sanyokkua and contributors
+"""Makes the kit: what the installer app carries to build a game on the player's Mac. It holds no game code.
 
-    python3 -I tools/kit.py <release build dir> <deps dir> <kit dir>
+    kit.py <release build dir> <deps dir> <kit dir>
 
-The kit dir becomes "Need for Speed Classics PS1 Installer.app/Contents/Resources/kit":
-
-recomp/psxrecomp.py   the recompiler (Python, standard library: runs on Apple's /usr/bin/python3)
-tools/psxdisc.py      the disc reader import_disc.py uses
-tools/disc_icon.py    the app icon from the player's disc (installer)
-games/<id>/           per game: disc.json (the disc check), recomp.json (seeds, jump tables, hooks: addresses only),
-                      hooks.c and main.c (the port's own code, compiled with the recompiled code on the player's Mac)
-include/              the runtime headers the recompiled code, hooks.c and main.c include
-lib/                  the runtime's static libraries (Beetle PSX hardware, HLE BIOS, CPU, host with overlay)
-Frameworks/           the app's libraries (SDL3 for the minimum macOS, MoltenVK)
-mac/                  import_disc.py, build_game.sh, assemble_app.sh (copied by make_dmg.sh)
-
-The model comes from NFSU2Deadware (MIT, LICENSES/MIT-NFSU2Deadware.txt) by way of the kit's other ports.
+The build dir holds the runtime built without a game, the deps dir SDL3 (tools/build_deps.sh). An old kit dir is deleted first.
+tools/make_dmg.sh runs this and adds the licenses.
 """
-import glob
 import os
 import shutil
 import subprocess
 import sys
 
-ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
-LIBS = ['libpsx_cpu.a', 'runtime/bios/libpsx_bios.a', 'runtime/hw/libpsx_hw.a', 'runtime/hw/libbeetle_psx.a',
-        'runtime/host/libpsx_host.a', 'runtime/render/swan/libswan_render.a']
-HEADERS = ['runtime/psx_rec.h', 'runtime/psx_hw.h', 'runtime/psx_bios.h', 'runtime/psx_cpu.h', 'runtime/host/host.h',
-           'overlay/overlay_options.h', 'overlay/overlay.h']
+PORT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+
+# (folder in the kit, folder in the port, files)
+FOLDERS = [
+    ("", "", ["VERSION"]),
+    ("bin", "installer", ["install_steps.sh"]),
+    ("mac", "mac", ["ps1_disc.py", "copy_disc.py", "build_game.sh", "assemble_app.sh"]),
+    ("recomp", "engine/ps1/recomp", ["psxrecomp.py"]),
+    ("tools", "tools", ["psxdisc.py", "disc_icon.py"]),
+    ("include", "engine/ps1/cpu", ["psx_rec.h"]),
+    ("include", "runtime", ["psx_hw.h", "psx_bios.h", "psx_cpu.h"]),
+    ("include", "overlay", ["overlay.h", "overlay_options.h"]),
+    ("include/host", "runtime/host", ["host.h"]),
+]
+GAME_FILES = ["game.json", "recomp.json", "hooks.c", "main.c"]
+
+# library: its folder in the build dir
+LIBRARIES = {
+    "libpsx_cpu.a": "",
+    "libps1_gpu.a": "",
+    "libpsx_bios.a": "runtime/bios",
+    "libpsx_hw.a": "runtime/hw",
+    "libbeetle_psx.a": "runtime/hw",
+    "libpsx_host.a": "runtime/host",
+}
+# The linker reads the libraries once, in this order. The last two come again because earlier ones use them.
+LINK_ORDER = ["libpsx_host.a", "libps1_gpu.a", "libpsx_cpu.a", "libpsx_bios.a", "libpsx_hw.a", "libbeetle_psx.a",
+              "libpsx_bios.a", "libpsx_cpu.a"]
+SDL = "libSDL3.0.dylib"
+
+
+def copy(source, dest):
+    """Copies a file with its mode and returns the new path."""
+    if not os.path.isfile(source):
+        sys.exit("kit.py: missing: " + source)
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
+    return shutil.copy(source, dest)
+
+
+def run(*command):
+    if subprocess.run(command).returncode:
+        sys.exit("kit.py: failed: " + " ".join(command))
+
+
+def copy_games(kit):
+    games = os.path.join(PORT, "games")
+    for game in sorted(os.listdir(games)):
+        if not os.path.isfile(os.path.join(games, game, "game.json")):
+            continue
+        for name in GAME_FILES:
+            source = os.path.join(games, game, name)
+            if os.path.isfile(source):
+                copy(source, os.path.join(kit, "games", game, name))
 
 
 def main(argv):
-    build, deps, kit = (os.path.abspath(a) for a in argv[1:4])
-    shutil.rmtree(kit, ignore_errors=True)
-    for d in ('recomp', 'tools', 'games', 'include/host', 'lib', 'Frameworks'):
-        os.makedirs(os.path.join(kit, d))
-    shutil.copy2(os.path.join(ROOT, 'recomp', 'psxrecomp.py'), os.path.join(kit, 'recomp'))
-    for t in ('psxdisc.py', 'disc_icon.py'):
-        shutil.copy2(os.path.join(ROOT, 'tools', t), os.path.join(kit, 'tools'))
-    for g in sorted(glob.glob(os.path.join(ROOT, 'games', '*', 'disc.json'))):
-        src = os.path.dirname(g)
-        dst = os.path.join(kit, 'games', os.path.basename(src))
-        os.makedirs(dst)
-        for n in ('disc.json', 'recomp.json', 'hooks.c', 'main.c'):
-            if os.path.isfile(os.path.join(src, n)):
-                shutil.copy2(os.path.join(src, n), dst)
-    for h in HEADERS:
-        sub = 'host' if h.startswith('runtime/host/') else ''
-        shutil.copy2(os.path.join(ROOT, h), os.path.join(kit, 'include', sub))
-    for lib in LIBS:
-        out = os.path.join(kit, 'lib', os.path.basename(lib))
-        shutil.copy2(os.path.join(build, lib), out)
-        subprocess.run(['strip', '-S', out], check=True)   # no debug information: no build paths
-    for name in ('libSDL3.0.dylib', 'libMoltenVK.dylib'):
-        out = os.path.join(kit, 'Frameworks', name)
-        shutil.copy2(os.path.realpath(os.path.join(deps, 'lib', name)), out)
-        os.chmod(out, 0o755)
-        subprocess.run(['install_name_tool', '-id', '@rpath/' + name, out], check=True, capture_output=True)
-        subprocess.run(['codesign', '--force', '--sign', '-', out], check=True, capture_output=True)
-    print('kit: %s' % kit)
-    return 0
+    if len(argv) != 4:
+        sys.exit(__doc__)
+    build, deps, kit = argv[1:]
+    if os.path.exists(kit):
+        shutil.rmtree(kit)
+
+    for to, folder, names in FOLDERS:
+        for name in names:
+            copy(os.path.join(PORT, folder, name), os.path.join(kit, to, name))
+    copy(os.path.join(PORT, "installer/probe.py"), os.path.join(kit, "bin/probe"))
+    copy_games(kit)
+
+    for name, folder in LIBRARIES.items():
+        library = copy(os.path.join(build, folder, name), os.path.join(kit, "lib", name))
+        run("strip", "-S", library)     # the debug information names the folders of this Mac
+    with open(os.path.join(kit, "lib/order.txt"), "w") as f:
+        f.writelines(name + "\n" for name in LINK_ORDER)
+
+    sdl = copy(os.path.join(deps, "lib", SDL), os.path.join(kit, "Frameworks", SDL))
+    os.chmod(sdl, 0o755)
+    run("install_name_tool", "-id", "@rpath/" + SDL, sdl)
+    run("codesign", "--force", "--sign", "-", sdl)      # the new name broke the signature
 
 
-if __name__ == '__main__':
-    sys.exit(main(sys.argv))
+if __name__ == "__main__":
+    main(sys.argv)

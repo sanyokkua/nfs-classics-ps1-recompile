@@ -528,3 +528,7 @@ void f_800b4170(void)
     if (two && hw_present_mid()) picture_at(shown_at, lag, fixed);
 }
 
+/* Precise vertices: near polygons (road, walls, fences) are cut into smaller ones by 0x800c6970 and 0x800ca380. They take
+ * the corners to view space enlarged four times, halve the edges there (0x800c6014) and project the new corners. */
+void f_800c6970(void) { hw_precise_enlarged(4, rec_800c6970); }
+void f_800ca380(void) { hw_precise_enlarged(4, rec_800ca380); }

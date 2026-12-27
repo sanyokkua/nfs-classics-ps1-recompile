@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* The windowed macOS host: an SDL3 window on the main thread (events, pad and keyboard, the settings overlay,
- * Vulkan/MoltenVK presentation), an SDL3 audio stream, and the game on its own thread.
+/* The windowed macOS host: an SDL3 window on the main thread (events, pad and keyboard, the settings menu,
+ * the picture through Metal), an SDL3 audio stream, and the game on its own thread.
  *
  *   int main(int argc, char **argv) { return host_main(argc, argv, "Need for Speed (PS1)"); }
  *
@@ -12,9 +12,8 @@
  * Arguments:  [exe [disc.cue]] [--exe F] [--disc F] [--card F] [--upscale N]
  * Defaults:   exe = game/game.exe, disc = game/disc.cue in the player folder (NFSC_EXE / NFSC_DISC override).
  * Environment (all override settings.ini for that run; NFSC_ prefix):
- *   FULLSCREEN 0|1, ASPECT 4:3|stretch|integer, FILTER nearest|bilinear, CRT 0|1, VSYNC 0|1, FPS_COUNTER 0|1,
- *   VOLUME 0..100, OVERLAY_SCRIPT, OVERLAY_SHOT (see docs/settings-overlay.md), EXIT_AFTER=<seconds> (test hook),
- *   LOG_STDERR=1 (never redirect the log), VULKAN_LIB=<path of libMoltenVK/libvulkan>.
+ *   the settings rows' keys (settings.cpp), OVERLAY_SCRIPT, OVERLAY_SHOT, EXIT_AFTER=<seconds> (test hook),
+ *   LOG_STDERR=1 (never redirect the log).
  */
 #pragma once
 #include "overlay_options.h"
@@ -26,14 +25,9 @@ extern "C" {
 /* Runs until the window closes, Quit Game is chosen, or the game returns. Returns the process exit code. */
 int host_main(int argc, char **argv, const char *game_title);
 
-/* Add a row to the settings overlay (see overlay_options.h). Call before host_main; the struct is copied, the
- * strings and arrays it points to must stay valid (use static ones). Built-in pages (Display, Audio, Controls) come
- * first, then the game's rows (a row whose page is a built-in one joins that page), "Advanced" is always last.
- * Callbacks run on the main thread. Returns 0, or -1 when called too late. */
-int host_add_option(const OverlayOption *opt);
-
-/* Extra lines for the About text of the Advanced page: a static NULL-terminated array. Call before host_main. */
-void host_set_about(const char *const *lines);
+/* Add a row of the game's own to the settings menu, above the ones every game has (overlay_options.h). Call before
+ * host_main; the struct is copied, what it points to must stay valid. apply runs on the main thread, and once at start. */
+int host_add_row(const OverlayRow *row);
 
 /* A folder of the player's tree: "game", "player", "saves", "logs", "cache" ("root" for the game's own folder).
  * Valid inside host_main (and from the game thread); NULL for another name. No trailing slash. */

@@ -15,7 +15,7 @@ env HOME="$T/home" NFSC_RENDERER="$R" NFSC_LOG_STDERR=1 NFSC_EXIT_AFTER="$SECS" 
   NFSC_SHOT_FRAMES="$SHOT" NFSC_SHOT_DIR="$T/shots" "$BIN" --exe "$EXE" --disc "$DISC" > "$T/log.txt" 2>&1
 rc=$?
 set -e
-grep -E '^\[(host|swan)\]' "$T/log.txt" | grep -E 'renderer|leaving|resolution' || true
+grep -E '^\[(host|gpu)\]' "$T/log.txt" | grep -E 'renderer|leaving|resolution' || true
 [ $rc -eq 0 ] || { echo "smoke: FAIL (exit $rc)"; tail -20 "$T/log.txt"; exit 1; }
 under="$(sed -n 's/.*leaving: [0-9]* game frames, \([0-9]*\) audio underruns.*/\1/p' "$T/log.txt")"
 [ -n "$under" ] && [ "$under" -le 2 ] || { echo "smoke: FAIL (audio underruns: ${under:-no summary})"; exit 1; }

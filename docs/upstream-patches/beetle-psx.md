@@ -11,7 +11,7 @@ Mednafen's PSX module.
   compiles and the headers they include are kept (71 files); the frontend (`libretro.c`), the CPU core (`cpu.c`),
   the OpenGL/Vulkan renderers (`rhi/` sources), PGXP sources, Video CD, CHD/PBP/CCD image readers, the threaded CD
   reader (`cdromif.c`), save states and cheats are not.
-- Build: `runtime/hw/CMakeLists.txt` (target `beetle_psx`), `-fwrapv`, `HAVE_THREADS=1` since 2026-12-04: the GPU
+- Build: `runtime/hw/CMakeLists.txt` (target `beetle_psx`), `-fwrapv`, `HAVE_THREADS=1`: the GPU
   thread in `gpu_thread.c` draws on band lanes (`GPU_ThreadSelect(-1)`, the performance cores). For it,
   libretro-common's `rthreads/rthreads.c`, `rthreads/retro_eventcount.c`, `include/rthreads/rthreads.h`,
   `include/rthreads/retro_eventcount.h`, `include/features/cpu_class.h` and `include/retro_assert.h` were added from the
@@ -36,7 +36,7 @@ Our own code (GPL-3.0-or-later, `runtime/hw/`):
 
 ## Patches to vendored files
 
-Each is marked in the file with a `/* nfs-classics: ... */` comment; `diff` against the original files below shows
+Each is marked in the file with a `/* nfs-classics: ... */` or `/* port ... */` comment; `diff` against the original files below shows
 nothing else.
 
 1. `mednafen/psx/gpu.c`: `#include <stdio.h>` after `#include <retro_miscellaneous.h>`. The file calls
@@ -45,10 +45,10 @@ nothing else.
    RAM address), for the hardware renderer (`hw_set_gpu_shadow`). NULL by default.
 3. `mednafen/psx/gte.c`: `GTE_PreciseVertex`, a hook that gets each RTPS/RTPT vertex's precise screen position and
    depth (the values Beetle's own PGXP computes), without turning Beetle's PGXP on. NULL by default.
-4. `mednafen/psx/gte.c` (2026-12-08): the widescreen hack's aspect table gets entry 7, exact 16:10 (5/6 =
+4. `mednafen/psx/gte.c`: the widescreen hack's aspect table gets entry 7, exact 16:10 (5/6 =
    (4/3)/(16/10), Q16 54613). Upstream's 16:10 entry 0 is 0.80, which does not match the camera scale the games'
    hooks use for 16:10.
-5. `mednafen/psx/dma.c` (2026-12-08): `DMA_GpuListStart`, a hook called when a GPU linked-list transfer (channel 2,
+5. `mednafen/psx/dma.c`: `DMA_GpuListStart`, a hook called when a GPU linked-list transfer (channel 2,
    mode 2) starts, before any word is read; the games mark their HUD packets there (`hw_set_gpu_list_hook`,
    widescreen 2D placement). NULL by default.
 
@@ -62,7 +62,7 @@ Checked by reading each file's header (2026-12-04):
   licence statement is `COPYING` (the GPL version 2 text, no "version 2 only" clause; GPL-2 section 9 then allows
   any version). No file in the vendored set, or in the upstream files it was cut from, says GPL-2.0-only or LGPL.
   Unverified with upstream authors.
-- Not used, by instruction: DuckStation, psxrecomp.
+- Not used: DuckStation, and the PolyForm-licensed project named psxrecomp (our recompiler only has the same name).
 
 ## Vendored files (sha256 of the original upstream file)
 
@@ -140,14 +140,14 @@ Checked by reading each file's header (2026-12-04):
 | `rhi/rhi_intf.h` | `37c557c49eb33cee906e5f4f7027a415f62daccd705c334fde20871c9131ddd7` | no header (Beetle PSX tree, COPYING GPLv2 text) |
 | `rhi/tt_trace.h` | `6c8c1d71e0c516768e0a2fadd171a61b3dd904d067ca5c724a0949c526396918` | no header (Beetle PSX tree, COPYING GPLv2 text) |
 
-## `GPU_get_display_hrange` (2026-12-04)
+## `GPU_get_display_hrange`
 
 `mednafen/psx/gpu.c`/`gpu.h`: a getter for the visible part of a scanline (the GP1(06h) display range, in output
 pixels of the 2800-clock line). The software scanout always writes the full line including the overscan border; the
 host crops to this range (`runtime/hw/hw.c` `end_frame`). NFS1 race: 350 → 320 pixels (14 px black on the left, 16 px
 of stray VRAM columns on the right removed).
 
-## `GPU_PortRescanDisplay`: whole pictures (2026-12-04)
+## `GPU_PortRescanDisplay`: whole pictures
 
 `mednafen/psx/gpu.c`/`gpu.h`: with `gpu_whole_pictures` set (the port sets it at start; `NFSC_TEARING=1` leaves it
 off), the software scanout remembers each visible line's readout geometry (Y offset, X offset from the display start,

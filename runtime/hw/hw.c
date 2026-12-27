@@ -12,8 +12,9 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "psx_hw.h"
+#include "policy.h"
 #include "psx_rec.h"
+#include "gte.h"
 #include "bios/psx_bios_hooks.h"
 
 #include "mednafen/psx/psx.h"
@@ -40,6 +41,7 @@ FrontIO *PSX_FIO;
 MultiAccessSizeMem *MainRAM;
 
 extern enum dither_mode psx_gpu_dither_mode;   /* beetle_env.c */
+extern bool card_file_failed(void);            /* beetle_env.c */
 
 static int irq_line;
 static bool cpu_halted;
@@ -54,9 +56,6 @@ static uint32_t biu;
 static int pending_shift = -1;
 static int dither_on = 1;
 static char *card_path[2];
-uint64_t hw_display_flips;
-uint64_t hw_fields;
-int64_t hw_field_end_cycles;
 static uint64_t card_dirty[2];
 static int64_t card_quiet[2];
 static volatile int card_bios_dirty[2];   /* the HLE BIOS edited the card image in place */
@@ -187,37 +186,10 @@ uint32_t PSX_GetRandU32(uint32_t mina, uint32_t maxa)
 void CPU_AssertIRQ(unsigned which, bool asserted) { if (which == 0) irq_line = asserted; }
 void CPU_SetHalt(bool status) { cpu_halted = status; }
 
-/* ---- intro movies (2026-12-08) ----
- * A movie is playing while the game writes MDEC commands (0x1F801820): every movie frame starts with one. With the
- * intro skip on, the game's own skip button (hw_set_intro_skip) is pressed for 4 fields in every 8 while a movie plays (NFS II ignores presses of 2-3 fields),
- * until the first time no movie has played for 20 seconds after one did (the boot movies are over: the title screen;
- * NFS5 starts its INTRO movie 628 fields after the EA logo).
- * Later movies (attract mode, endings) play as usual. */
-static uint64_t mdec_field;   /* field of the last MDEC command, + 1 (0: none yet) */
-static uint16_t intro_bits;
-static int intro_over;
-void hw_set_intro_skip(uint16_t buttons) { intro_bits = buttons; }
-static uint16_t intro_skip(void)
-{
-    static int env = -1;   /* tests: NFSC_INTRO_SKIP=<hex buttons> (overrides the game's setting) */
-    if (env < 0) {
-        const char *e = getenv("NFSC_INTRO_SKIP");
-        env = e != NULL;
-        if (e) intro_bits = (uint16_t)strtoul(e, NULL, 16);
-    }
-    if (!intro_bits || intro_over || !mdec_field) return 0;
-    if (hw_fields > mdec_field + 1200) {
-        intro_over = 1;
-        fprintf(stderr, "[psx_hw] intro movies over at field %llu\n", (unsigned long long)hw_fields);
-        return 0;
-    }
-    return hw_fields < mdec_field + 30 && (hw_fields & 7) < 4 ? intro_bits : 0;
-}
-
 /* ---- frame end ---- */
 static void start_frame(void)
 {
-    uint16_t b = host_pad_buttons(0) | intro_skip();
+    uint16_t b = host_pad_buttons(0) | hw_held_buttons();
     uint8_t a[4] = { 0x80, 0x80, 0x80, 0x80 };
     int type = host_pad_analog(0, a);
     if (type != pad_type) {        /* plug in the controller the Controls page asks for (the game sees its new id) */
@@ -284,12 +256,13 @@ static void save_cards(int64_t elapsed, bool now)
         if (now || card_quiet[i] >= CARD_SAVE_DELAY) {
             /* forced: HLE BIOS writes do not raise the device's own dirty count, so an unforced save skipped them */
             FrontIO_SaveMemcardToPath(PSX_FIO, (unsigned)i, card_path[i], true);
-            card_dirty[i] = 0;
+            if (card_file_failed()) {   /* stays marked: the next try is after the same wait */
+                fprintf(stderr, "[psx_hw] the memory card could not be written: %s\n", card_path[i]);
+                card_dirty[i] = 1; card_quiet[i] = 0;
+            } else card_dirty[i] = 0;
         }
     }
 }
-
-static HwGpuShadow gpu_shadow;   /* hw_set_gpu_shadow */
 
 static void end_frame(int32_t ts)
 {
@@ -299,7 +272,7 @@ static void end_frame(int32_t ts)
     ForceEventUpdates(ts);
     GPU_ThreadFrameEnd();
     GPU_PortRescanDisplay();
-    if (gpu_shadow.field_end) gpu_shadow.field_end();
+    if (hw_shadow.field_end) hw_shadow.field_end();
     hw_fields++;
     hw_field_end_cycles = ts_base + ts;
     if (w > 0 && w <= SURFACE_W && h > 0 && h <= SURFACE_H) {
@@ -432,17 +405,11 @@ static void io_write(int32_t ts, uint32_t a, uint32_t v, int size)
     else if (a >= 0x1F801800 && a <= 0x1F80180F) PS_CDC_Write(PSX_CDC, ts, a & 3, (uint8_t)v);
     else if (a >= 0x1F801810 && a <= 0x1F801817) {
         /* GP1(05h) "start of display area": the game shows a new frame (counted for frame-rate measurements) */
-        if ((a & 7) == 4 && (v >> 24) == 0x05) hw_display_flips++;
+        if ((a & 7) == 4 && (v >> 24) == 0x05) __atomic_fetch_add(&hw_display_flips, 1, __ATOMIC_RELAXED);
         GPU_Write(ts, a, v);
     }
     else if (a >= 0x1F801820 && a <= 0x1F801827) {
-        if (a == 0x1F801820) {   /* a movie is playing (intro skip) */
-            static int tr = -1;   /* tests: NFSC_TRACE_MDEC=1 logs where each run of movie fields starts */
-            if (tr < 0) tr = getenv("NFSC_TRACE_MDEC") != NULL;
-            if (tr && hw_fields + 1 > mdec_field + 60)
-                fprintf(stderr, "[psx_hw] movie at field %llu\n", (unsigned long long)hw_fields);
-            mdec_field = hw_fields + 1;
-        }
+        if (a == 0x1F801820) hw_movie_command();
         MDEC_Write(ts, a, v);
     }
     else if (a >= 0x1F801000 && a <= 0x1F801023) {
@@ -473,13 +440,86 @@ void hw_write(uint32_t phys, uint32_t v, int size, int64_t cycles)
     if (frame_done) run_until(done_ts);
 }
 
-/* ---- GTE ---- */
-uint32_t hw_gte_read_data(int reg) { return GTE_ReadDR((unsigned)reg); }
-uint32_t hw_gte_read_ctrl(int reg) { return GTE_ReadCR((unsigned)reg); }
-void hw_gte_write_data(int reg, uint32_t v) { GTE_WriteDR((unsigned)reg, v); }
-void hw_gte_write_ctrl(int reg, uint32_t v) { GTE_WriteCR((unsigned)reg, v); }
-/* GTE_Instruction returns the cycles after the issuing one until the result is ready. */
-int hw_gte_command(uint32_t op, int64_t cycles) { (void)cycles; return GTE_Instruction(op) + 1; }
+/* ---- GTE ----
+ * Two of them until ours has proved itself in play: Beetle's, and engine/ps1/cpu/gte.c. NFSC_GTE=beetle (the default),
+ * own, or both: Beetle's works and every register read and command of ours is compared with it. */
+enum { kGteBeetle, kGteOwn, kGteBoth };
+static int gte_kind;
+static PsxGte gte;
+static unsigned long long gte_commands, gte_reads, gte_faults;
+
+static void gte_differs(const char *what, uint32_t which, uint32_t old, uint32_t own)
+{
+    if (gte_faults++ < 20) fprintf(stderr, "[gte] %s %x: beetle %08x own %08x\n", what, which, old, own);
+}
+static void gte_report(void) { fprintf(stderr, "[gte] %llu commands, %llu reads compared, %llu differ\n", gte_commands, gte_reads, gte_faults); }
+
+static void gte_reset(void)
+{
+    const char *kind = getenv("NFSC_GTE");
+    gte_kind = !kind ? kGteBeetle : !strcmp(kind, "own") ? kGteOwn : !strcmp(kind, "both") ? kGteBoth : kGteBeetle;
+    memset(gte.data, 0, sizeof gte.data);
+    memset(gte.ctrl, 0, sizeof gte.ctrl);
+    gte.precise = gte_kind == kGteOwn && hw_shadow.precise_vertex ? hw_precise_projected : NULL;
+    static int registered;
+    if (gte_kind == kGteBoth && !registered++) atexit(gte_report);
+}
+
+uint32_t hw_gte_read_data(int reg)
+{
+    if (gte_kind == kGteBeetle) return GTE_ReadDR((unsigned)reg);
+    const uint32_t own = psx_gte_read_data(&gte, reg);
+    if (gte_kind == kGteOwn) return own;
+    const uint32_t old = GTE_ReadDR((unsigned)reg);
+    gte_reads++;
+    if (old != own) gte_differs("data register", (uint32_t)reg, old, own);
+    return old;
+}
+uint32_t hw_gte_read_ctrl(int reg)
+{
+    if (gte_kind == kGteBeetle) return GTE_ReadCR((unsigned)reg);
+    const uint32_t own = psx_gte_read_ctrl(&gte, reg);
+    if (gte_kind == kGteOwn) return own;
+    const uint32_t old = GTE_ReadCR((unsigned)reg);
+    gte_reads++;
+    if (old != own) gte_differs("control register", (uint32_t)reg, old, own);
+    return old;
+}
+void hw_gte_write_data(int reg, uint32_t v)
+{
+    if (gte_kind != kGteOwn) GTE_WriteDR((unsigned)reg, v);
+    if (gte_kind != kGteBeetle) psx_gte_write_data(&gte, reg, v);
+}
+void hw_gte_write_ctrl(int reg, uint32_t v)
+{
+    if (gte_kind != kGteOwn) GTE_WriteCR((unsigned)reg, v);
+    if (gte_kind != kGteBeetle) psx_gte_write_ctrl(&gte, reg, v);
+}
+/* The cycles from the issuing one until the result is ready. AVSZ4 (2Eh) takes 6 on the hardware by the documentation;
+ * Beetle's 5 stays, so that every run keeps the cycle counts of 0.1.0. */
+static int gte_own_command(uint32_t op)
+{
+    const int cycles = psx_gte_command(&gte, op);
+    return (op & 0x3F) == 0x2E ? 5 : cycles;
+}
+int hw_gte_command(uint32_t op, int64_t cycles)
+{
+    (void)cycles;
+    if (gte_kind == kGteOwn) return gte_own_command(op);
+    const int old = GTE_Instruction(op) + 1;    /* it returns the cycles after the issuing one */
+    if (gte_kind == kGteBoth) {
+        const int own = gte_own_command(op);
+        gte_commands++;
+        if (old != own) gte_differs("cycles of command", op, (uint32_t)old, (uint32_t)own);
+        for (int r = 0; r < 31; r++) {      /* 31 follows from 30; before the first write of 30 Beetle has 0, ours 32 */
+            const uint32_t d = GTE_ReadDR((unsigned)r), e = psx_gte_read_data(&gte, r);
+            if (d != e) gte_differs("result data register", op << 8 | (uint32_t)r, d, e);
+        }
+        const uint32_t f = GTE_ReadCR(31), g = psx_gte_read_ctrl(&gte, 31);
+        if (f != g) gte_differs("flags of command", op, f, g);
+    }
+    return old;
+}
 
 /* ---- settings ---- */
 static int shift_for(int factor)
@@ -493,31 +533,24 @@ static int shift_for(int factor)
 
 void hw_set_upscale(int factor)   /* applied at the next frame end */
 {
-    if (gpu_shadow.set_upscale) gpu_shadow.set_upscale(factor);
+    if (hw_shadow.set_upscale) hw_shadow.set_upscale(factor);
     else pending_shift = shift_for(factor);
 }
 void hw_set_dither(int on)
 {
-    if (gpu_shadow.set_dither) gpu_shadow.set_dither(on);
+    if (hw_shadow.set_dither) hw_shadow.set_dither(on);
     else { dither_on = on != 0; apply_dither(); }
 }
 const uint16_t *hw_gpu_vram(void) { return GPU_get_upscale_shift() ? NULL : GPU_get_vram(); }
-int hw_precise_wanted(void)
-{
-    return gpu_shadow.precise_vertex && (!gpu_shadow.precise_wanted || gpu_shadow.precise_wanted());
-}
-void hw_precise_vertex(uint32_t word, float x, float y, float w)
-{
-    if (gpu_shadow.precise_vertex) gpu_shadow.precise_vertex(word, x, y, w);
-}
 void hw_set_gpu_shadow(const HwGpuShadow *shadow)
 {
     extern void (*GPU_ShadowWrite)(int port, uint32_t value, uint32_t addr);   /* gpu.c */
     static const HwGpuShadow none;
     extern void (*GTE_PreciseVertex)(uint32_t value, float x, float y, float z);   /* gte.c */
-    gpu_shadow = shadow ? *shadow : none;
-    GPU_ShadowWrite = gpu_shadow.write;
-    GTE_PreciseVertex = gpu_shadow.precise_vertex;   /* the GTE's own projections (RTPS/RTPT) */
+    hw_shadow = shadow ? *shadow : none;
+    GPU_ShadowWrite = hw_shadow.write;
+    GTE_PreciseVertex = hw_shadow.precise_vertex ? hw_precise_projected : NULL;   /* the GTE's own projections (RTPS/RTPT) */
+    gte.precise = gte_kind == kGteOwn && hw_shadow.precise_vertex ? hw_precise_projected : NULL;
 }
 
 /* ---- setup ---- */
@@ -542,163 +575,6 @@ static const char *disc_scex(CDIF *cd)
 
 void hw_set_whole_pictures(int on) { gpu_whole_pictures = on ? 1 : 0; }
 
-volatile int hw_host_late;
-/* tests: NFSC_FORCE_LATE=<n>[:<from>-<to>] makes every n-th field late (fields from..to only), headless too, so the
- * late path can be proven without a slow Mac (deterministic: by field number). */
-static int forced_late(void)
-{
-    static int n = -1;
-    static unsigned long long from, to = ~0ull;
-    if (n < 0) {
-        const char *e = getenv("NFSC_FORCE_LATE");
-        n = e ? atoi(e) : 0;
-        if (e && strchr(e, ':')) sscanf(strchr(e, ':') + 1, "%llu-%llu", &from, &to);
-    }
-    return n > 0 && hw_fields >= from && hw_fields <= to && hw_fields % (unsigned)n == 0;
-}
-int hw_running_late(void) { return hw_host_late || (gpu_shadow.busy && gpu_shadow.busy()) || forced_late(); }
-
-__attribute__((weak)) int host_mid_wanted(void) { return 0; }
-__attribute__((weak)) void host_video_mid(void) {}
-__attribute__((weak)) uint64_t host_now_ns(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
-uint64_t hw_mid_pictures;
-/* The hardware renderer only: the software renderer's picture is scanned out line by line during the field. */
-int hw_mid_wanted(void)
-{
-    static int force = -1;   /* tests: NFSC_MID_FORCE=1 (headless counts, a 60 Hz display) */
-    if (force < 0) force = getenv("NFSC_MID_FORCE") != NULL;
-    return force || (gpu_shadow.field_end && host_mid_wanted());
-}
-
-/* ---- picture labels and the hand-over trace (NFSC_TRACE_PICTURES=1) ---- */
-static double tag_step[2] = { -1, -1 };   /* [0] the newest picture drawn, [1] the one before */
-static int tag_kind[2];
-static uint64_t flips_at_handover, handovers;
-int hw_handover_fresh;
-static HwFieldPlan plan_now = { 0, 1 };
-void hw_picture_tag(double step, int kind)
-{
-    tag_step[1] = tag_step[0]; tag_kind[1] = tag_kind[0];
-    tag_step[0] = step; tag_kind[0] = kind;
-}
-int hw_handover(int mid)
-{
-    const int fresh = mid || hw_display_flips != flips_at_handover;
-    static int trace = -1;
-    if (trace < 0) trace = getenv("NFSC_TRACE_PICTURES") != NULL;
-    handovers++;
-    if (trace) {
-        static const char kinds[] = "-RB";
-        fprintf(stderr, "pic %llu t %.3f field %llu %s new %d flips %llu tag %.3f %c prev %.3f %c mode %d n %d late %d\n",
-                (unsigned long long)handovers, host_now_ns() / 1e6, (unsigned long long)hw_fields, mid ? "mid" : "end",
-                fresh, (unsigned long long)(hw_display_flips - flips_at_handover), tag_step[0],
-                kinds[tag_kind[0] >= 0 && tag_kind[0] <= 2 ? tag_kind[0] : 0], tag_step[1],
-                kinds[tag_kind[1] >= 0 && tag_kind[1] <= 2 ? tag_kind[1] : 0], plan_now.mode, plan_now.pictures,
-                hw_running_late());
-    }
-    flips_at_handover = hw_display_flips;
-    hw_handover_fresh = fresh;
-    return fresh;
-}
-uint64_t hw_handover_id(void) { return handovers; }
-
-/* ---- the frame-rate policy (psx_hw.h hw_field_plan) ---- */
-enum { WINDOW = 60, DROP_AT = 8, HOLD0 = 120, HOLD_MAX = 1920, CALM = 1800 };
-static struct {
-    int want, cap, mode;            /* the row, the highest mode the late policy allows now, the mode in force */
-    uint64_t field, hold_until, recovered_at;
-    int hold;                       /* fields the next drop holds the lower mode */
-    uint8_t late[WINDOW];           /* late flags of the last running fields (by field number) */
-    int late_n, seen;
-    int32_t step;                   /* the game's newest step, and the field it last changed in */
-    uint64_t step_field;
-} fp = { .want = -1, .cap = 2, .field = ~0ull, .hold = HOLD0 };
-
-static const char *mode_name(int m) { return m == 2 ? "120 fps" : m == 1 ? "60 fps" : "Original"; }
-static void ring_clear(void) { memset(fp.late, 0, sizeof fp.late); fp.late_n = fp.seen = 0; }
-
-/* tests: NFSC_FRAME_RATE_SCRIPT="field:mode,field:mode,..." overrides the row (0, 1, 2) from those fields on: switching
- * in a race, headless too */
-static int scripted_want(int want)
-{
-    static const char *s = (const char *)1;
-    if (s == (const char *)1) s = getenv("NFSC_FRAME_RATE_SCRIPT");
-    for (const char *p = s; p && *p;) {
-        char *e;
-        const unsigned long long f = strtoull(p, &e, 10);
-        if (*e != ':' || f > hw_fields) break;
-        want = (int)strtol(e + 1, &e, 10);
-        p = *e == ',' ? e + 1 : e;
-    }
-    return want;
-}
-
-HwFieldPlan hw_field_plan(int want, int32_t step)
-{
-    if (fp.field == hw_fields) return plan_now;
-    fp.field = hw_fields;
-    want = scripted_want(want);
-    want = want < 0 ? 0 : want > 2 ? 2 : want;
-    if (want != fp.want) {   /* the row changed: start clean */
-        if (fp.want >= 0) fprintf(stderr, "[hw] frame rate: row %s (field %llu)\n", mode_name(want), (unsigned long long)hw_fields);
-        fp.want = want; fp.cap = 2; fp.hold = HOLD0; fp.hold_until = 0; ring_clear();
-    }
-    /* the race runs: the step advanced in the last 4 fields */
-    if (step != fp.step) { fp.step = step; fp.step_field = hw_fields; }
-    const int running = step >= 0 && hw_fields - fp.step_field <= 4;
-    const int late = hw_running_late();
-    const int able = want == 2 && !hw_mid_wanted() ? 1 : want;   /* 120 needs the 120 Hz lock (else it is 60) */
-    if (fp.mode >= 1 && running) {
-        const int i = (int)(hw_fields % WINDOW);
-        fp.late_n += late - fp.late[i];
-        fp.late[i] = (uint8_t)late;
-        if (fp.seen < WINDOW) fp.seen++;
-    }
-    int mode = able < fp.cap ? able : fp.cap;
-    if (mode >= 1 && mode == fp.mode && running && fp.late_n >= DROP_AT) {
-        /* late in DROP_AT of the last 60 fields: one mode down, held for a while; held longer if it keeps happening */
-        if (fp.recovered_at && hw_fields - fp.recovered_at < CALM) fp.hold = fp.hold * 2 > HOLD_MAX ? HOLD_MAX : fp.hold * 2;
-        else fp.hold = HOLD0;
-        fp.cap = mode - 1;
-        fp.hold_until = hw_fields + (uint64_t)fp.hold;
-        fprintf(stderr, "[hw] frame rate: %s -> %s (late in %d of %d fields; next try in %.0f s) field %llu\n",
-                mode_name(mode), mode_name(fp.cap), fp.late_n, fp.seen, fp.hold / 59.83, (unsigned long long)hw_fields);
-        ring_clear();
-        mode = fp.cap;
-    } else if (fp.cap < able && fp.cap < 2 && hw_fields >= fp.hold_until && running && fp.seen >= WINDOW && fp.late_n <= 1) {
-        fp.cap++;
-        fp.recovered_at = hw_fields;
-        fprintf(stderr, "[hw] frame rate: back to %s field %llu\n", mode_name(able < fp.cap ? able : fp.cap),
-                (unsigned long long)hw_fields);
-        ring_clear();
-        mode = able < fp.cap ? able : fp.cap;
-    } else if (mode == 0 && running && fp.cap < able) {
-        /* Original by the fallback: its lateness still counts for the way back */
-        const int i = (int)(hw_fields % WINDOW);
-        fp.late_n += late - fp.late[i];
-        fp.late[i] = (uint8_t)late;
-        if (fp.seen < WINDOW) fp.seen++;
-    }
-    if (mode != fp.mode) ring_clear();
-    fp.mode = mode;
-    plan_now.mode = mode;
-    plan_now.pictures = mode == 0 ? 1 : !running ? 1 : late ? mode - 1 : mode;
-    return plan_now;
-}
-HwFieldPlan hw_field_plan_now(void) { return plan_now; }
-
-int hw_present_mid(void)
-{
-    if (!hw_mid_wanted()) return 0;
-    if (fp.field == hw_fields && plan_now.pictures < 2) return 0;   /* the plan says one picture in this field */
-    if (gpu_shadow.field_end) gpu_shadow.field_end();   /* the display as it is now: drawn, copied out, published */
-    hw_handover(1);
-    if (gpu_shadow.field_end) host_video_mid();
-    hw_mid_pictures++;
-    return 1;
-}
-
-
 void hw_set_gpu_speed(int shift)
 {
     extern unsigned psx_gpu_overclock_shift;
@@ -711,6 +587,7 @@ void hw_set_widescreen(int mode)
     extern uint8_t widescreen_hack, widescreen_hack_aspect_ratio_setting;
     gte_wide = mode == HW_WIDE_16_9 || mode == HW_WIDE_16_10 ? mode : HW_WIDE_OFF;
     widescreen_hack = gte_wide ? 1 : 0;
+    gte.wide = gte_wide == HW_WIDE_16_9 ? 49152 : gte_wide == HW_WIDE_16_10 ? 54613 : 0;   /* 3/4 and 5/6 */
     /* projected X times 0.75 (16:9, Beetle's entry 1) or 5/6 (16:10, entry 7, added for this port) */
     widescreen_hack_aspect_ratio_setting = gte_wide == HW_WIDE_16_10 ? 7 : 1;
 }
@@ -718,79 +595,6 @@ void hw_set_widescreen(int mode)
 void hw_set_wide_frames(int mode) { wide_frames = mode == HW_WIDE_16_9 || mode == HW_WIDE_16_10 ? mode : HW_WIDE_OFF; }
 
 int hw_widescreen(void) { return gte_wide ? gte_wide : wide_frames; }
-
-/* ---- widescreen 2D placement (2026-12-08) ----
- * A game marks the GPU packets of its HUD (and other 2D) when a linked-list transfer starts; the hardware renderer
- * draws a marked packet's X narrowed around the screen centre (hw_wide_x), so the 2D keeps its 4:3 shape and place on
- * a widened picture. Marks are per RAM word (each word of the packet), with the mode in force. */
-static uint8_t hud_mark[0x200000 / 4];
-static void (*list_hook)(uint32_t madr);
-static void list_start(uint32_t madr)
-{
-    static long log_from = -2, log_to;
-    if (log_from == -2) {   /* tests: NFSC_LIST_LOG=<field>:<field> lists every packet of the lists started then */
-        log_from = -1;
-        if (getenv("NFSC_LIST_LOG")) sscanf(getenv("NFSC_LIST_LOG"), "%ld:%ld", &log_from, &log_to);
-    }
-    if (log_from >= 0 && (long)hw_fields >= log_from && (long)hw_fields <= log_to) {
-        uint32_t a = madr & 0x1FFFFC;
-        fprintf(stderr, "list field %llu madr %06x\n", (unsigned long long)hw_fields, a);
-        for (int k = 0; k < 1 << 20 && a != 0xFFFFFC && a != 0x1FFFFC; k++) {
-            uint32_t tag, w[3] = { 0, 0, 0 };
-            memcpy(&tag, psx_ram + a, 4);
-            const unsigned n = tag >> 24;
-            for (unsigned i = 0; i < n && i < 3; i++) memcpy(&w[i], psx_ram + ((a + 4 + 4 * i) & 0x1FFFFC), 4);
-            fprintf(stderr, "pk %06x %u %08x %08x %08x\n", a, n, w[0], w[1], w[2]);
-            a = tag & 0x1FFFFC;
-        }
-    }
-    if (list_hook) list_hook(madr);
-}
-void hw_set_gpu_list_hook(void (*fn)(uint32_t madr))
-{
-    extern void (*DMA_GpuListStart)(uint32_t madr);   /* dma.c */
-    list_hook = fn;
-    DMA_GpuListStart = list_start;
-}
-int hw_gpu_list_walk(uint32_t madr, void (*fn)(uint32_t addr, unsigned words, void *user), void *user)
-{
-    uint32_t a = madr & 0x1FFFFC;
-    int k = 0;
-    for (; k < 1 << 20 && a != 0xFFFFFC && a != 0x1FFFFC; k++) {
-        uint32_t tag;
-        memcpy(&tag, psx_ram + a, 4);
-        fn(a, tag >> 24, user);
-        a = tag & 0x1FFFFC;
-    }
-    return k;
-}
-static uint32_t *marked_at; static unsigned *marked_n, marked_cnt, marked_cap;
-void hw_hud_mark_packet(uint32_t addr, unsigned words, int mode)
-{
-    for (unsigned i = 0; i <= words; i++) hud_mark[(((addr & 0x1FFFFC) >> 2) + i) & 0x7FFFF] = (uint8_t)mode;
-    if (!mode) return;
-    if (marked_cnt == marked_cap) {
-        marked_cap = marked_cap ? marked_cap * 2 : 1024;
-        marked_at = realloc(marked_at, marked_cap * sizeof *marked_at);
-        marked_n = realloc(marked_n, marked_cap * sizeof *marked_n);
-    }
-    marked_at[marked_cnt] = addr; marked_n[marked_cnt++] = words;
-}
-void hw_hud_clear(void)
-{
-    for (unsigned k = 0; k < marked_cnt; k++)
-        for (unsigned i = 0; i <= marked_n[k]; i++) hud_mark[(((marked_at[k] & 0x1FFFFC) >> 2) + i) & 0x7FFFF] = 0;
-    marked_cnt = 0;
-}
-int hw_hud_marked(uint32_t addr) { return addr < 0x200000 ? hud_mark[addr >> 2] : 0; }
-static int16_t hud_keep[16];
-static int hud_keep_n;
-void hw_set_hud_keep(const int16_t *ranges, int pairs)
-{
-    hud_keep_n = ranges && pairs > 0 ? (pairs < 8 ? pairs : 8) : 0;
-    if (hud_keep_n) memcpy(hud_keep, ranges, (size_t)hud_keep_n * 2 * sizeof *hud_keep);
-}
-int hw_hud_keep(const int16_t **ranges) { *ranges = hud_keep; return hud_keep_n; }
 
 void hw_set_cd_speed(int factor)
 {
@@ -810,10 +614,8 @@ int hw_init(const HwConfig *cfg)
     hw_set_whole_pictures(!(getenv("NFSC_TEARING") && atoi(getenv("NFSC_TEARING"))));
     bool ok = false, cards[8] = { false }, taps[2] = { false };
 
-    if (getenv("NFSC_LIST_LOG")) {
-        extern void (*DMA_GpuListStart)(uint32_t madr);
-        DMA_GpuListStart = list_start;
-    }
+    extern void (*DMA_GpuListStart)(uint32_t madr);   /* dma.c */
+    DMA_GpuListStart = hw_list_start;
     MainRAM = MultiAccessSizeMem_Attach(psx_ram, sizeof psx_ram);
     if (!MainRAM) return -1;
 
@@ -851,6 +653,7 @@ int hw_init(const HwConfig *cfg)
     PS_CDC_Power(PSX_CDC);
     GPU_Power();       /* PS_CDC_Power powers the SPU */
     GTE_Power();
+    gte_reset();
     IRQ_Power();
     ForceEventUpdates(0);
     PS_CDC_SetDisc(PSX_CDC, disc == NULL, disc, disc ? disc_scex(disc) : NULL);

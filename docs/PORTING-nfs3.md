@@ -1,326 +1,149 @@
 # Need for Speed III: Hot Pursuit (PlayStation): port log
 
-NFS III (PS1, SLUS-00620) on the same recompiler, runtime and installer as NFS1 and NFS II (`PORTING-nfs1.md`,
-`PORTING-nfs2.md`). Only what is new or different for this game is here. Every number is measured.
-Status: boots to the title, menus and a race (headless and windowed); 60 fps and widescreen in; no play-test yet;
-not in the installer or the DMG yet.
+Status: version 0.2.0. Installs and runs. Races were played, and scripted races run at Original, 60 and 120 fps. Tournaments to the end, split screen, the link cable, replays at 60 fps and every track and car are not tested.
 
-## Sources
+This log holds each problem of this game with its cause, its fix and the evidence. What all five games share is in [PORTING-nfs1.md](PORTING-nfs1.md). The engine is that of [Need for Speed II](PORTING-nfs2.md), one generation on. Addresses and disc: [game notes](games/nfs3.md), [research](RESEARCH-nfs3.md). Settings: [settings audit](settings-audit-nfs3.md).
 
-The same pins as NFS1. Disc: PlayStation, USA, SLUS-00620; `SLUS_006.20` 1,144,832 B and the overlay `FRONT.BIN`
-224,240 B, both checked by SHA-1 in `games/nfs3/disc.json`. Research: `RESEARCH-nfs3.md`.
+Words used here: a **step** is one run of the game's simulation. A **field** is one refresh of the console's screen (59.83 a second, 566,121 cycles of the emulated processor). **Headless** means without a window. The **scripted race** is `games/nfs3/tests/race_pad.txt`. `NFSC_*` names are test switches (`games/nfs3/hooks.c`, `runtime/`).
 
-## 1. Bring-up (2026-12-05)
+## The program
 
-Recompiler: 2,434 functions, 46 jump tables, 0 problems.
+Disc: PlayStation, USA, SLUS-00620. The program is `SLUS_006.20` (1,144,832 B), the front end is `FRONT.BIN` (224,240 B). `games/nfs3/game.json` holds the SHA-1 of both, and the installer checks them. The translator finds 2,434 functions and 46 jump tables, with 0 problems.
 
-| Blocker | Cause | Fix |
+| Problem | Cause | Fix |
 |---|---|---|
-| Menus jump into zeros at `0x80010008` | front end overlay `FRONT.BIN` (as NFS II) | `recomp.json` `"overlays"`, base `0x80010008` (2,156 of 2,167 internal calls land on function starts) |
-| Crash at boot: unknown A0 calls | BIOS calls NFS1/NFS II never made: A0 `strchr`/`index` (0x1e/0x1c), `strrchr`/`rindex` (0x1f/0x1d) | added to the HLE BIOS (PCSX-ReARMed semantics) |
+| Menus jump into zeros at `0x80010008` | the front end is a second code file (`FRONT.BIN`), as in NFS II | `recomp.json` `"overlays"`, base `0x80010008` (2,156 of 2,167 internal calls land on function starts) |
+| Crash at the start: unknown BIOS calls | A0 `strchr`/`index` (0x1e/0x1c) and `strrchr`/`rindex` (0x1f/0x1d), which the first two games never made | added to `runtime/bios/psx_bios.c` |
 | Menu screens empty, code interpreted | the return point of `setjmp` (A0:13) at `0x800cc6f4` is reached only through a saved `ra` | seed in `recomp.json` |
-| Menu dispatch interpreted | a jump table at `0x800f0388` whose base is in `s7` (set far away): the finder cannot see it. The base is `lui 0x8005` + `addiu -0x69a4` = `0x8004965c` (signed immediate; first read as `0x8005965c`) | `recomp.json` `"jump_tables"`: `{"800f0388": ["8004965c", 17]}` |
-| Road drawn as a blue checkerboard | A0:24 `strstr` missing: track texture names were not found | added to the HLE BIOS. The checkerboard left at the start is the real start/finish grid |
+| Menu dispatch interpreted | a jump table at `0x800f0388` whose base is in `s7`, set far away. The base is `lui 0x8005` + `addiu -0x69a4` = `0x8004965c` (the immediate is signed; read without the sign it gives `0x8005965c`) | `recomp.json` `"jump_tables"`: `{"800f0388": ["8004965c", 17]}` |
+| Road drawn as a blue checkerboard | A0:24 `strstr` was missing: the names of the track's textures were not found | added to the BIOS |
 
-Shared runtime changes, all additive: `runtime/bios/psx_bios.c` (A0 0x1c-0x1f, 0x24); `runtime/host_headless.c`
-(`--dump-from N`); `runtime/psx_rec.h` (read-trace builds only: the map also marks writes, bit 2 = read before any
-write). NFS1 determinism hash unchanged (`2ea0755af4f89a5b`); NFS II determinism and BIOS tests pass.
+67 defaults of tail jumps and 132 other jump targets were not found ahead and not classified. They run in the interpreter if the game reaches them.
 
-## 2. Game timing (measured 2026-12-05)
+Check of the whole race: the scripted race without a window, 5,400 frames, ends with the same picture (320x240, hash `d5a4287f38d88963`) and the same cycle count in 0.1.0 and 0.2.0. The sound of the race is equal sample by sample.
 
-The race loop `0x8009c4e8` runs the simulation step `0x8009bf24` until the processed step `0x801083e0` reaches the
-target `0x801083dc`, then draws one picture with `0x800992f8`. The target is 2 x the timer tick `0x80125ff4` (32 Hz,
-counted by `0x8009cbb8`), plus 1 when more VSyncs (`0x800f95b8`, counted every 2nd call of `0x8007a9a4`) than steps
-passed: 64 steps a second. A step whose tick `0x801083bc` is more than 16 behind `0x80125e14` is dropped. A picture
-costs about 640,000 emulated cycles, more than a field (566,121): Original draws 51-64 pictures per 60 fields,
-unevenly (288 pictures in 300 fields).
+## Game timing
 
-Records: car pointers at `0x800f95cc` (null-terminated; 2 cars in the default single race, records `0x8011daf8` and
-`0x8011e504`, stride 0xa0c): position (16.16) +0x98..+0xa0, orientation matrix +0xe4..+0x104, its previous-step copy
-+0x1c8..+0x1e8. Camera: position `0x800f7a9c..a4`, matrix `0x800f7ab4..d4` (row 0 = camera-space X), a second position
-`0x800f5fc4..cc`. Found with the read-trace (`NFSC_RT`, `-DPSX_READTRACE`).
+The race loop `0x8009c4e8` runs the simulation step `0x8009bf24` until the processed step `0x801083e0` reaches the target `0x801083dc`. Then it draws one picture with `0x800992f8`.
 
-## 3. 60 fps (2026-12-05)
+- The target is 2 x the timer tick `0x80125ff4` (32 Hz, counted by `0x8009cbb8`), plus 1 when more vertical syncs (`0x800f95b8`, counted every second call of `0x8007a9a4`) than steps have passed. That makes 64 steps a second.
+- A step whose tick `0x801083bc` is more than 16 behind `0x80125e14` is dropped.
+- A picture costs about 640,000 cycles, more than a field (566,121). So Original draws 51 to 64 pictures per 60 fields, unevenly (288 pictures in 300 fields).
 
-The NFS1 method from the start (no feedback loop): inside the race only, the emulated CPU runs 4x and the GPU 8x
-faster, the picture hook draws exactly one picture per field (waiting in emulated time for the next field when this one
-has its picture, NFS II round 3), and what it shows is placed by time alone: the field's display time (its end) minus
-a fixed lag (3 steps), converted to a step position with the timer ticks' times. The car and camera state of the two
-steps around it is blended into RAM for the picture only and put back after it.
+| State | Where |
+|---|---|
+| Cars | pointers at `0x800f95cc`, ended by 0. The default single race has 2, at `0x8011daf8` and `0x8011e504`, 0xa0c apart |
+| In each car | position `+0x98..+0xa0` (16.16), matrix `+0xe4..+0x104`, its copy from the step before `+0x1c8..+0x1e8` |
+| Camera | position `0x800f7a9c..a4`, matrix `0x800f7ab4..d4` (row 0 is the camera's X), a second position `0x800f5fc4..cc`, view mode `0x800f7a90`, followed car `0x800f7a88` |
 
-Two lessons (also for NFS1/NFS II):
-- **Tick times jitter.** The tick interrupt is taken at the next event poll, so the raw cycle time of a tick is late by
-  a varying amount: the shown position then moved 0.97-1.18 steps per field instead of 1.07. Fix: tick times follow a
-  line (predicted from the last tick and the period, corrected by 1/8 of each error, period by 1/64). After: see the
-  table below.
-- **Step labels.** The loop counts a step after the step function returns (`0x801083e0` + 1 in the hook); with the
-  count from before, a fixed-alpha test was always "unblended".
+Found with the read trace (`-DPSX_READTRACE`, `NFSC_RT=<step>`).
 
-Evidence (scripted race `games/nfs3/tests/race_pad.txt`, headless, every field dumped; `NFSC_TRACE_FPS60=1`):
+## 60 and 120 fps
 
-| Measure (race fields 5450-5800 unless noted) | Original | 60 fps | 60 fps + widescreen |
+Inside the race only, the emulated processor runs 4 times and the graphics chip 8 times faster. The hook on the picture draws exactly one picture per field, or two at 120 fps. When this field has its picture, it waits in emulated time for the next one.
+
+What a picture shows is placed by time alone: the time it reaches the screen, minus a fixed lag, turned into a place between two steps. The cars and the camera are placed there for the picture only, and the true values go back after it.
+
+### Problems and fixes
+
+| Problem | Cause (measured) | Fix |
+|---|---|---|
+| Uneven motion: 0.97 to 1.18 steps per field, not 1.07 | the interrupt of a tick is taken at the next event poll, so its time is late by a varying amount | the tick times follow a line: predicted from the last tick and the period, corrected by 1/8 of each error (the period by 1/64) |
+| A test with a fixed place never placed anything | the loop counts a step only after the step function returns | the hook uses `0x801083e0` + 1 |
+| Pictures a few steps ahead of both neighbours | a late field drew the newest step, 3.0 to 3.6 steps ahead of the others; the next picture jumped back | a late field gets one picture less (at 60 none: the last picture stays). The runtime's plan (`hw_field_plan`) steps down from 120 to 60 to Original when the Mac stays late. No picture is drawn behind the last one shown |
+| 0.6 steps back and forth at 120 | the lag changed between 3.0 and 3.6 steps from field to field, with the lock to the screen | one lag for each setting: 3.0 at 60, 3.6 at 120. With 3.0 at 120 only 0.10 steps are left |
+| Matrices between two steps are not rotations | each word was placed for itself | a car or the camera is placed as one group. Its matrices get right angles again (Gram-Schmidt, with row lengths between the two), when both ends are rotations |
+| Something that jumped stood at another time than the rest | it was left at the newest step | moved more than 8 m or turned more than a quarter in one step: shown at the nearer of the two steps. If the camera jumps, changes its view mode or its car, or the followed car jumps, the whole picture is shown at the nearer step |
+| Some words stayed at the newest step | per car `+0xbc`, `+0x3e4`, `+0x42c`, `+0x440`, `+0x858`, `+0x85c`, and `0x801083b8`, `0x80123468`: the picture reads them and never writes them | shown at the nearer step |
+| At 120 each second picture stalled the game for 20 to 100 fields | the picture function takes an argument (a0 chooses its path), and the first call overwrites it | a0 to a3 and ra are kept and put back before the second call |
+| A second picture also in the pause menu | the step stands still there | no second picture while the step has not moved for 4 fields |
+
+The camera setup `0x800729dc` (a0 player, a1 view record `0x800fd73c`, a2 mode) copies the camera's position into the view record. It may move it away from walls (`0x80071874`, state `0x800f7bb4..c8`), finds the camera's piece of track (`0x8006a428`, `0x800f7ae0..`) and builds or copies the matrix (`0x80072548` when `0x800f7b88` is set). It reads nothing else of the step state. So placing cars and camera before the whole picture gives the same result as placing them there. It is hooked for `NFSC_TRACE_VIEW=1` only.
+
+### Evidence
+
+Headless, scripted race, fields 4450 to 6000 (`NFSC_TRACE_PICTURES=1`, `tools/present_stats.py --lag 1`). "Back / ahead": pictures that step back, or lie ahead of both neighbours. `NFSC_FORCE_LATE` makes fields late, `NFSC_FPS60_LOCKLOSS` leaves out the second picture in a share of fields.
+
+| Run | Mode in force | Pictures | Back / ahead |
 |---|---|---|---|
-| Pictures per field (fields 3917-5999) | 51-64 per 60 | exactly 1 (0 missing, 0 doubled) | exactly 1 |
-| Shown step position per field (race) | | 1.056-1.072 steps (raw tick times: 0.97-1.18) | same |
-| Held at the newest step / unblended (race) | | 0 / 0; minimum slack 0.10 steps | 0 / 0 |
-| Shown camera: fields repeating the previous position | 13 | 0 | |
-| Shown camera: mean change of the per-field motion | 27.2% | 3.3% | |
-| Picture metric (`rev.py`, grey crop): repeats / reversals / uneven | 14 / 10 / 16.6% | 0 / 16 / 4.9% | 0 / 16 / 4.9% |
+| Original | Original | 1,473 new in 1,551 | 0 / 0 |
+| 60 | 60 | 1,551 | 0 / 0 |
+| 120 (`NFSC_MID_FORCE=1`) | 120 | 3,101 (1,550 second pictures) | 0 / 0 |
+| 60, every 10th field late | 60 (6 late in 60: stays) | 1,396, 155 fields repeat | 0 / 0 |
+| 60, every 7th late | 60, then Original | 1,471 | 0 / 0 |
+| 120, every 7th late, 20 % lock loss | 120, 60, Original | 1,470 | 0 / 0 |
+| 120, every 3rd late in fields 4500 to 4700 | 120, 60, Original, back to 60 at 4756 and 120 at 4816 | 2,786 | 0 / 0 |
+| 120, every 30th late, 2 % lock loss | 120 | 3,022 | 0 / 0 |
+| 120, pause menu (fields 5100 to 5400) | 120, one picture a field | 301, no second ones | 0 / 0 |
 
-Reversals cluster where the car runs on grass along fence posts (periodic scenery fools the metric); the shown
-camera is even there. NFS1's 60 fps on the same metric: 4 reversals, 0.6% uneven.
+Before the rule for late fields, 10 % late fields gave 141 pictures ahead at 60, and 142 at 120 with 20 % lock loss, in 1,400 fields each.
 
-Race unchanged (`NFSC_STEPDUMP`, RAM before and after race steps 300, 600, 900): two Original runs are identical; Original
-vs 60 fps and vs 60 fps + widescreen differ only in the picture's double-buffer slots (`0x8012dxxx`, swapped by picture
-parity), stack words and an interrupt's scratch (`0x8000e2xx`, `0x8010ddxx`, written during step 900 only in the run
-where the interrupt fell inside it). Car records and every other word a step writes are equal.
+- **Even motion:** 1.061 to 1.072 steps per field at 60, 0.528 to 0.536 per picture at 120 (1st to 99th percentile).
+- **The race is unchanged.** Memory before and after steps 100, 300, 600 and 900 (`NFSC_STEPDUMP`): two Original runs are identical. 60, 120 and runs with late fields and changes of mode differ from Original only in the picture's double buffer (`0x8012cxxx`, `0x8012dxxx`), stack words (`0x801ffdxx`) and an interrupt's scratch (`0x8000e2xx`, `0x8010ddxx`, at step 900). Car records are equal at every step.
+- **A change of Frame Rate in a race** (Original to 60 and to 120 at field 5800, memory every 50 steps): equal, except words that also differ when the race starts at 60 or 120, and 533 words at step 3150: the double buffer `0x8012f000` to `0x80130fff` and the interrupt's scratch. They are gone at the next check.
+- **On the screen** (M1 Pro, 120 Hz, full screen, 3x, 16:9): 60 pictures a second at Original and at 60 fps, 120 at 120 fps. At Original part of them are repeats. Heavy settings are in the [player guide](player-guide.md#picture-and-speed): 120 at 6x with Nearest; with 6x and xBR it falls to 60.
 
-Not solved: the alpha pair test (a picture of step n at alpha 0 against step n-1 at alpha 1, same state) matches within
-300 pixels for about 1 in 4 pairs; in the others the view differs slightly. The read-before-write trace of the picture
-shows only per-field counters (`0x800f95b4`/`b8`, `0x80125cf8`, `0x80126a10..18`) and the picture's own buffers
-differing; blending the rotation copies `0x8010c130..98` and car words +0x1ec..+0x218 changed nothing (the picture
-rewrites them), nor did restoring the scratchpad. The true pictures of consecutive steps show the same irregularity, so
-part of it is the game's own. Shown camera motion per field is even (table).
+**Two pictures of one step are not always the same.** The picture of step n as the older of two steps was compared with the picture of step n as the newer one, 560 pairs: 203 (36 %) match within about 300 pixels. The camera setup gets the same input in both, but its matrix differs by up to 350 of 65,536. It reads counters of the field (`0x800f95b4`, `0x80125cf8`, `0x80126a10..18`, `0x80126008`, `0x80126114`) and state that the picture itself keeps (`0x801083e4..0x80108794`). This is the game's own behavior. Placing step state cannot change it.
 
-## 4. Widescreen (2026-12-05)
+## Widescreen
 
-The NFS II way: for the race picture only, row 0 of the camera matrix (`0x800f7ab4..bc`, camera-space X) is scaled by
-3/4 and put back after it; `hw_set_wide_frames` widens the output. Checked on a race picture: the view is wider and
-geometry at both sides (a pole on the left, trees on the right) is drawn, nothing missing. Row 1 (`0x800f7ac0`) is not
-the X axis (the picture narrows vertically). Not checked on screen by the owner.
+As in NFS II: for the race picture only, the X row of the camera matrix (`0x800f7ab4..bc`) is scaled by 3/4 (16:9) or 5/6 (16:10) and put back after it. The view is wider, and things at both sides are drawn. The row at `0x800f7ac0` is not the X axis: scaling it makes the picture narrower from top to bottom. A picture: [country road at 16:9](screenshots/nfs3/02-gameplay-country-road.webp).
 
-## 5. Settings rows
+**The race is unchanged:** at steps 100, 300, 600 and 900, 16:9 and 16:10 differ from 4:3 only in the double buffer, stack words and the interrupt's scratch. Car records are equal.
 
-Graphics: Widescreen (Off / 16:9 / 16:10), Frame Rate (Original / 60 fps / 120 fps); Game: Fast Loading (Off / 2x /
-4x / 8x), Skip Intro Movies (2026-12-08, section 9).
+**HUD.** A race picture goes to the graphics chip as two lists:
 
-## 6. Gate (2026-12-05)
+| List | First packet | Content |
+|---|---|---|
+| 3D view | a drawing environment of 9 words | 3,500 to 3,850 packets |
+| 2D | a drawing environment of 6 words | about 100 packets, all HUD: the lines of the map (area 45x57 at x 255), the needle and face of the dial (area at x 178), the rest over the whole screen |
 
-`games/nfs3/tests`: Start pulses through the menus, Cross from field 3900 (the race starts at about field 4400);
-5,400 fields, shot at 5,200. `ctest` (2026-12-05, after the 60 fps and widescreen commit): determinism (5 separate runs, same picture hash),
-smoke_hardware, smoke_software, hw_smoke, bios_test: 5/5 pass. NFS1 and NFS II determinism and BIOS tests pass on
-the same tree.
+This holds in all four views (650 fields with 607 pictures looked at). The game has no cockpit and no mirror. The hook marks each packet of the 2D list, and the renderer draws it at its 4:3 shape and place (`NFSC_TRACE_HUD=1`: 95 to 101 packets a picture). The pause menu is in the same list.
 
-## 7. Not done / not verified
+The map and the dial have small drawing areas of their own. Made narrower around the middle of that area, their content stood 30 pixels right of the frame at 16:9 and 20 at 16:10. So the renderer moves a small area (under 90 % of the picture's width) around the middle of the whole picture (`engine/ps1/gpu/wide.cpp`).
 
-- Installer and DMG entry, icon (`disc.json` has none), sound, music, movies and memory card checks.
-- Cop chases (Hot Pursuit), traffic, split screen, other tracks and cars: not run.
-- Unresolved `psx_dispatch` targets: 67 tail-jump defaults and 132 others, not classified (they run through the
-  interpreter if reached).
-- No owner play-test; 60 fps and widescreen not seen on a real screen by anyone.
+## Precise vertices
 
-## 8. Test pass and release build (2026-12-06)
+**Near walls and fences had badly bent textures** (the white fence beside the road, race frame 5380, 4x). There were two causes:
 
-Scripted exploration of every menu and mode (no hand play): intro movies, every options screen (audio, display,
-cameras, controllers, memory card, user name, credits), single race, Hot Pursuit, tournament and knockout start,
-practice set-up, pause menu (sliders, restart, quit to race summary), attract demo, memory card save and load across
-restarts, the software renderer, 16:9 and 60 fps: all work, every run exits 0 with 0 audio underruns.
-- Menu music stops while the Memory Card screen is open and returns after it (audio tap: silent seconds 38-56 on that
-  screen, music again after leaving): the game stops its music stream for card access. Not compared with a console.
-- The Credits screen waits for Right on each card. Not compared with a console.
-- NeGcon: I accelerates, II brakes and reverses (race, one trigger held: I 75 km/h, II reverse gear).
-- Performance, hardware 4x, JINC2, MSAA 4x, 16:9, 60 fps, 1280x720 window on an M1 Pro: a new picture on all 4,502 race
-  fields in both of two runs; GPU waits over 10 ms only on the first run (shader compiles, not repeated) and at two
-  menu screen changes (15-20 ms, both runs). Memory steady.
-- Installed from the 0.0.7 DMG in a throwaway HOME (12 s), icon from `ZZTITLE.PSH`; the installed app raced 2,042
-  fields at those settings with a new picture on each; `dmg_no_game_code` PASS with the NFS III folder (its
-  `game.exe` and `FRONT.BIN` code windows checked).
+1. The game projects a polygon's corners with its scene matrix. But it cuts near polygons (`0x800b1168`, `0x800b3c18`) in a view enlarged four times, and projects the new corners (`0x800b084c`) with an identity matrix. The place on the screen is the same, the depth is four times as large. The renderer put both into one polygon. Measured by caller over a race picture: 4.0 in these functions, 1.0 everywhere else. Fix: `hw_precise_enlarged` divides the depth inside them.
+2. The game works out some of the new corners itself, so they are never projected. A far point on the same pixel gave them its depth (11,619 beside 225). Fix: the renderer leaves the depth out for such a polygon.
 
-Not reached: a finished lap with real times, cops seen in Hot Pursuit, split screen, link cable.
+The simulation does not see either change: the last picture and the cycles of the race are the same.
 
-## 9. Remaster pass (2026-12-08)
+## Loading and movies
 
-Headless counts on the scripted race (`tests/race_pad.txt`); the machine was heavily loaded, so no fps from wall time.
+**Fast Loading.** `0x800da1f4` is the game's file read (a0 file, a1 buffer, a2 bytes) and waits for the drive. The race load `0x8008af6c` calls it 838 times. The drive is faster only inside it (`hw_set_cd_speed`). `NFSC_TRACE_READS=1` lists each read with a checksum of its bytes.
 
-**16:10.** Race unchanged: step dumps (RAM before and after race steps 100, 300, 600, 900) at widescreen 0, 0 again, 1,
-2. The words a step writes are equal between 0 and 0 again at every step; 16:9 and 16:10 differ from 0 only in the
-picture's double-buffer slots (`0x8012dxxx`), stack words (`0x801ffdxx`) and the interrupt scratch (`0x8000e2xx`, step
-900), the same classes as the 60 fps proof; car records equal at every step.
-
-**Widescreen HUD (partly done).** A race picture goes to the GPU as two linked lists: the 3D view (first packet a
-9-word drawing environment; 3,500-3,850 packets) and the 2D (first packet a 6-word environment; about 100 packets,
-always at `0x129d20`), sent at the start of the next picture over the buffer drawn before. Listing 650 fields (607
-pictures) in all four views (bumper, near chase, far chase, hood; Triangle changes view) gave exactly these two kinds.
-The 2D list is all HUD and equal at widescreen 0 and 1 (`listan.py`); it has three sections: the minimap lines (drawing
-area = the map box, 45x57 px at x 255), the tachometer needle and dial face (area = the dial box at x 178), and the
-rest over the whole screen. No cockpit or mirror in this game. `hud_list` marks every packet of the 2D list
-(`NFSC_TRACE_HUD=1`: 95-101 packets per picture, 0 in the 3D list).
-Result (windowed, hardware 4x, frames 4790 bumper and 5000 chase; `nfs3_hud_*_4x3_16x9_16x10.png`): time, laps,
-speed, gear, best lap, position and the frames of the map and the dial keep their 4:3 shape and place; the map's
-content and the dial's face do not: the renderer narrows a marked packet around the centre of its own drawing area,
-which for those two sections is the small box, so their content lands 30 px (16:9) / 20 px (16:10, at 320 px) right
-of its frame. Fixed in the renderer (`gpu_hw.cpp`, 2026-12-08): a narrowed (not edge-fill) packet in a drawing area
-narrower than 90 % of the display is narrowed around the centre of the picture buffer that holds it, and the box's
-scissor is narrowed the same way. Windowed shots after the fix (frames 4790/5000, 16:9 and 16:10): map and dial inside
-their frames. NFS1, NFS2, NFS4 and NFS5 shots unchanged or better (NFS5's minimap now in its frame).
-
-**120 fps.** Frame Rate "2": after the first picture of a field, `hw_present_mid()`; if it returns 1 a second picture,
-blended for half a field later. The picture function `0x800992f8` takes an argument (a0 picks its path); the second
-call needs the same a0 and ra (first try without: each second picture stalled the game 20-100 fields, 4 flips per 60
-fields). The 3.0-step lag leaves too little slack for the later picture: 3.6 steps at 120 fps.
-Evidence (headless, `NFSC_MID_FORCE=1`): 120 flips per 60 fields in every window from 4800 to 5460 (Original 51-56),
-2 pictures on 1,582 race fields (1 on the first), shown step position +0.521..0.537 steps per picture, minimum slack
-0.35 steps, held 2 (race start), unblended 0. Race unchanged (step dumps 100-900, Original vs 120): the words a step
-writes differ only in the same classes as 60 fps (double-buffer slots, stack, `0x8000e2xx` at step 900); car records
-equal. Not seen on a 120 Hz display.
-
-**Skip Intro Movies.** `hw_set_intro_skip(0x0008)` (Start; tests: `NFSC_SKIP_INTRO=0008`). Headless, no pad: the
-title ("Loading") at field 6920, the Game Setup menu at 7350. Start: title 1020, menu 1450 (5,900 fields, 98 s
-earlier); the menu is the same screen and selection (150 fields after it appears: 0.7 % pixels differ, its
-animation). Cross skips less (the intro movie starts, title after 1200, no menu by 1700). Picture:
-`nfs3_intro_skip_title_menu.png`.
-
-**Fast Loading.** `0x800da1f4` is the game's file read (a0 file, a1 buffer, a2 bytes; it waits for the drive). Found
-with temporary probes: the race load `0x8008af6c` (652 fields) calls it 838 times, 538 fields inside it. The drive is
-faster only inside it (`hw_set_cd_speed`). `NFSC_TRACE_READS=1` prints each read with an FNV checksum of the bytes.
-
-| Factor | Race load (first read to first race step) | Fields inside reads | Reads, same bytes as 1x | libcd errors |
+| Factor | Race load (fields, first read to first step) | Fields inside reads | Reads with the same bytes as 1x | Disc errors |
 |---|---|---|---|---|
-| 1x | 705 fields | 538 | 854 | 0 |
+| 1x | 705 | 538 | 854 | 0 |
 | 2x | 568 | 401 | 853 + 1 | 0 |
 | 4x | 508 | 341 | 854 | 0 |
 | 8x | 478 | 309 | 853 + 1 | 0 |
-| 16x | (not offered) | 296 | 853 + 1 | 0 |
 
-"+ 1": read 16 (a small file before the race, 124-284 bytes instead of 156): the menus are reached at other fields,
-so the script's presses land on other screens (the race load starts from the 2950 press instead of the 3200 one); the
-837 race reads are the same bytes. libcd errors: its own messages (`CdRead: retry`, `DiskError`, `sector error`) in
-the log, 0 in every run. No read during a race (XA music streams at real speed anyway). Offered: Off / 2x / 4x / 8x,
-default Off.
+"+ 1" is one small file before the race (124 to 284 bytes, not 156): the menus come at other fields, so the script's presses land on other screens. The 837 reads of the race are the same bytes. No file is read during a race. 2x, 4x and 8x are offered. One load was measured for each factor.
 
-Not verified: 120 fps on a 120 Hz display; fast loading over
-many loads (one boot and one race load per factor, 5 factors), audio during loading at 4x/8x on a windowed run;
-split screen HUD; the pause menu over a 16:9 race (it is in the 2D list, so it is narrowed).
+**Skip Logo Movies** presses Start while a movie plays. The title shows at field 1020, not at 6920; the Game Setup menu at 1450, not at 7350. That is 5,900 fields (98 s) earlier, with the same menu and choice. Cross skips less.
 
-## 10. Play-test fixes: 60/120 fps (2026-12-08/09)
+## What belongs to the game
 
-The owner's play-test (`nfs3ps.mov`): clean at Original, but at 120 fps 156 out-of-line pictures a minute (the 3D a few
-steps ahead of both neighbours), the readout 61-77 instead of 120. Causes and fixes, all in `games/nfs3/hooks.c`
-(no runtime change):
-
-| Cause (measured) | Fix |
+| Seen | Why it is no fault of the port |
 |---|---|
-| A late host field (`hw_running_late`) drew the newest step, 3.0-3.6 steps ahead of the lagged series; the next picture jumped back | a late field draws nothing (the last picture stays); late in 8 of 60 fields: one mode down (120 -> 60 -> Original pacing), held 2 s (4, 8 .. 32 s when it drops again within 30 s of coming back), up again when the last 60 fields had at most 1 late (the shared `hw_field_plan`; a game-local copy until 2026-12-09, see section 11); no picture is drawn behind the last one shown |
-| At 120 the lag switched per field between 3.0 and 3.6 steps with the display lock (0.6 steps back and forth) | one lag per row: 3.0 at 60, 3.6 at 120, whatever the mode in force |
-| Matrices lerped word by word (not a rotation at mid alpha) | each record (car, camera) blended as one group: positions lerped, the 3x3 matrices re-orthonormalised (Gram-Schmidt, row lengths lerped) when both ends are rotations |
-| A record that jumped (crash reset, view change) was left at the newest step (a mixed time base) | cut rules: a record that moved > 8 m or turned > a quarter in one step is shown at the nearer of the two steps; when the camera jumps, changes view mode (`0x800f7a90`) or followed car (`0x800f7a88`), or the followed car jumps, the whole picture is shown at the nearer step |
-| Per-car words +0xbc, +0x3e4, +0x42c, +0x440, +0x858, +0x85c and `0x801083b8`, `0x80123468` (read, never written by the picture; read-trace of an alpha pair) stayed at the newest step | shown at the nearer step, put back after the picture |
-| 120 fps mid picture also in the pause menu | no second picture while the step does not advance (4 fields) |
+| Blue and white squares over the road at the start | the start grid. The PC version of Hometown has the same band |
+| A dark area with leaves at the top corners near the stone bridge | the underside of the arch with ivy. It is the same at Original |
+| The pause menu at Original changes pictures very often (448 times in 60 fields) | the game redraws a panel that does not move. 250 of 250 fields are identical at Original, 60 and 120 |
 
-The camera setup is `0x800729dc` (a0 player, a1 view record `0x800fd73c`, a2 mode): it copies the camera position
-into the view record, may move it from walls (`0x80071874`, persistent state `0x800f7bb4..c8`), finds the camera's
-track slice (`0x8006a428`, `0x800f7ae0..`), builds the matrix by a look-at (`0x80072548`, when `0x800f7b88` is set)
-or copies it (`0x800f7ab4`, or the followed car's for mode 1), applies the 0xee66 vertical aspect and the
-translation. Hooked for `NFSC_TRACE_VIEW=1` only. Blending the camera and car records before the whole picture (as
-before) is equivalent to blending at this hook: the setup reads nothing else of the step state.
+Two things were not compared with a console: the menu music stops while the Memory Card screen is open and comes back after it, and the Credits screen waits for Right on each card.
 
-**Evidence, headless** (scripted race, fields 4450-6000, trace `NFSC_TRACE_FPS60=1`; "out-of-line" = a picture's
-shown step ahead of both neighbours; test switches `NFSC_FPS60_LATE=<%>` (game-local, replaced by the runtime's
-`NFSC_FORCE_LATE` in section 11) and `NFSC_FPS60_LOCKLOSS=<%>` make a share of fields late or without the 120 Hz lock):
+## Controllers and memory card
 
-| Run | Before: out-of-line / backward steps | After: out-of-line / backward | After: pictures |
-|---|---|---|---|
-| 60 fps | 0 / 0 | 0 / 0 | 1,550 blended, 1 per field, +1.061..1.072 steps (p1-p99) |
-| 120 fps (`NFSC_MID_FORCE=1`) | 0 / 0 | 0 / 0 | 3,100, +0.528..0.536 |
-| 60, 10 % late | 141 / 142 (in 1,400 fields) | 0 / 0 | 284 blended, 43 left out, 1,201 Original pacing (5 falls, 4 returns) |
-| 120, 10 % late, 20 % lock loss | 142 / 143 | 0 / 0 | as above |
-| 60, 3 % late | | 0 / 0 | 1,506 blended, 44 left out, no fall |
-| 120, 2 % lock loss | | 0 / 0 | 3,070 |
+- With the NeGcon type the stick steers by degrees. The button I accelerates, II brakes and reverses: with one trigger held, I gives 75 km/h and II the reverse gear.
+- The memory card entry is `BASLUS-00620`. In 0.2.0 a saved setting (skill level) was kept over a restart, and the card was unchanged after an update from 0.1.0.
 
-The frame-difference metric of the porting kit's play-test tools on every field's dump gives the same: 16 out-of-line before (60, 10 %
-late), 0 after; its remaining single hits are in Original pictures (also in a plain Original run) or periodic fence
-posts with an even trace.
+## Not verified
 
-**Evidence, windowed** (owner's settings: hardware 4x, xBR, MSAA 2x, FXAA, Sharp Bilinear, Sharpening/Bloom/Debanding
-High, Vivid, 16:10, VSync; 1600x1000 window on the 120 Hz built-in display; scripted race, 270 s). The Mac was
-under other load (load average 40-128), so the host was late far more often than on an idle Mac:
-
-| Run | Late fields | Out-of-line / backward (trace) | Pictures |
-|---|---|---|---|
-| Before, 60 | 28 % | 679 / 680 in 11,521 fields | 7,164 blended, 4,327 newest-step |
-| Before, 120 | 71 % | 1,313 / 1,313 in 9,466 fields; 29 lag switches | 3,694 blended, 7,582 newest-step |
-| After, 60 | 19 % | 0 / 0 in 11,669 fields | 6,644 blended, 5,163 Original pacing, 110 left out, 25 waits; 8 falls to Original and 8 returns |
-| After, 120 | 12.5 % (race) | 0 / 0 in 11,985 fields | 10,334 blended, 2,468 Original pacing, 607 left out; 62 falls 120 -> 60 and 62 returns, 3 to Original; 62.1 pictures per 60 fields |
-| After, 120 at 8x internal resolution (forced late) | 26 % | 0 / 0 in 3,314 fields | 120 -> 60 -> Original within the first seconds, then 3,212 Original pictures, 26 blended, 19 left out: repeats only |
-| After, 60 at light settings (2x, no xBR/MSAA/effects) | 0.4 % | 0 / 0 in 7,978 fields | 6,931 blended (87 %), 983 Original pacing (3 falls, 3 returns), 100 left out; 59.6 pictures per 60 fields |
-
-The after-runs were made before the hold doubling (2 s -> up to 32 s on repeated drops) was added; headless with it:
-60, 120, 60 at 10 % and 3 % late, 120 at 10 % late with 20 % lock loss: 0 / 0 out-of-line.
-
-**Race unchanged.** Step dumps (RAM before and after race steps 100, 300, 600, 900): Original twice identical; 60,
-120, 60 with 10 % late fields (falls to Original pacing and back, the CPU speed switched mid-race) and 120 with 5 %
-late and 5 % lock loss differ from Original only in the known classes (picture double-buffer slots
-`0x8012cxxx`/`0x8012dxxx`, stack `0x801ffdxx`, the interrupt scratch `0x8000e2xx`/`0x8010ddxx` at step 900); car
-records equal at every step. `ctest -LE window` 4/4; the determinism hash `d5a4287f38d88963` is the same as before the
-change (same frames, same cycles).
-
-**Alpha 0 against the true picture** (the 2026-12-05 "matches 1 in 4"). Pair test: the picture of step n at alpha 0
-(state n, drawn when n+1 is the newest) against the picture of step n at alpha 1 (drawn when n is the newest), 560
-pairs, frame dumps: within ~300 pixels before 129 (23 %), after the nearer-step words 203 (36 %). Read-trace of a
-pair (`-DPSX_READTRACE`, `NFSC_PICDUMP`): every word the picture reads that differs between the two is now either a
-per-field counter (`0x800f95b4`, `0x80125cf8`, `0x80126a10..18`, `0x80126008`, `0x80126114`), a buffer or link word of
-the picture's own lists, or state the picture writes itself and keeps between pictures (`0x801083e4..0x80108794`, not
-written by a step). The camera setup gets the same inputs in both (`NFSC_TRACE_VIEW`: equal camera words, equal view
-position) but builds a slightly different matrix (elements differ by up to 350 of 65,536): the look-at reads that per-field and
-per-picture state. So two pictures of the same step drawn in different fields differ by the game's own per-field
-behaviour, not by a mixed time base; this is not fixable by placing step state and is left.
-
-**P3-2 (120 fps below 120).** Windowed at the owner's settings before the fix, per 60 fields (60 s of race): 67.5
-pictures, 7.5 fields with two, the display lock (2 refreshes a field) held in only 9 fields, the host late in most:
-the readout's 61-77. Two hardware renders a field at these settings do not fit on this Mac under load; the policy now
-runs 60 or Original instead of mixing, and the Frame Rate help says 120 needs about twice the drawing time. The row is
-marked "120 fps (experimental)": not verified on an idle Mac at 120 Hz.
-
-**P3-3 (pause readout 436-844).** The pause menu at Original: 448 display flips per 60 fields (the game redraws its
-static panel about 7.5 times a field); at 60 and 120 the hook draws one or two a field. The panel is static: 250 of
-250 fields identical at Original, 60 and 120, so its speed cannot differ. No game change; the readout counts flips, a
-shared counter fix (ps1-shared).
-
-**P3-4 (start grid).** The blue and white checkerboard over the road at the countdown is the game's start grid: the
-PC version of Hometown has the same wide checker band at the start (owner's PC screenshot); the PS1 car leaves it
-about 1.3 s after GO. The countdown view without the car is the scripted race's bumper view. Game's own.
-
-**P3-5 (dark quad, leaves near the stone bridge).** In the owner's recording the same happens at Original: passing
-under the stone arches (lap 1, timer 0:57-0:58, 13 captures a second) the arch's dark underside fills the top corners
-and the ivy hangs from it. Game's own geometry, not interpolation.
-
-Not verified: a screen capture with the porting kit's play-test method on the owner's screen (traces and headless frame dumps
-used instead); 120 fps with the second picture held on an idle Mac; FINED and arrest scenes (Hot Pursuit) and cop
-cars (not in the scripted race; covered only by the generic cut rules); split screen at 60/120.
-
-## 11. The runtime's frame-rate plan (2026-12-09)
-
-The game-local copy of the late policy is gone: the picture hook asks `hw_field_plan(row, newest step 0x801083e0)` once
-per field (mode in force, pictures to draw: 0 when late at 60, 1 while the step stands still, as in the pause menu)
-and tags every picture with `hw_picture_tag` (the shown step; blended or real). The present trace
-(`NFSC_TRACE_PICTURES=1`, `tools/present_stats.py --lag 1`: the screen shows each picture one render later) now sees
-NFS III's pictures. Late tests use the runtime's `NFSC_FORCE_LATE=<n>[:<from>-<to>]` (every n-th field);
-`NFSC_FPS60_LOCKLOSS=<%>` stays (leaves out the second picture). Headless, fields 4450-6000 (`present_stats --lag 1`:
-back steps / ahead of both neighbours; the hook's own trace agrees, 0 out-of-line in every run):
-
-| Run | Plan | Pictures | Back / ahead |
-|---|---|---|---|
-| Original | Original | 1,473 new in 1,551 hand-overs | 0 / 0 |
-| 60 | 60 | 1,551 | 0 / 0 |
-| 120 (`NFSC_MID_FORCE=1`) | 120 | 3,101 (1,550 mid-field) | 0 / 0 |
-| 60, every 10th field late | 60 (6 late in 60: no drop) | 1,396, 155 fields repeat | 0 / 0 |
-| 60, every 7th late | 60 -> Original at field 3969 | 1,471 | 0 / 0 |
-| 120, every 7th late, 20 % lock loss | 120 -> 60 -> Original | 1,470 | 0 / 0 |
-| 120, every 3rd late in fields 4500-4700 | 120 -> 60 -> Original, back to 60 at 4756, 120 at 4816 | 2,786 | 0 / 0 |
-| 120, every 30th late, 2 % lock loss | 120 | 3,022 | 0 / 0 |
-| 120, pause menu (fields 5100-5400) | 120, one picture a field | 301, 0 mid-field | 0 / 0 |
-
-Race unchanged: step dumps 100-900 at 60, 60 with every 7th field late and 120 with a late burst and 5 % lock loss
-differ from Original only in the known classes; `ctest` 7/7, determinism hash `d5a4287f38d88963` as before.
-
-a0-a3 check (the NFS4 pause-panel bug): the only recompiled function the hooks call twice is the picture
-(`0x800992f8`, the 120 fps second picture); a0-a3 and ra are saved before the first call and put back before the
-second. Not verified: windowed runs with the plan (the windowed proof of section 10 used the game-local copy, same
-rules).
-
-**Mid-race switch Original -> 60/120 (2026-12-09).** Windowed, the overlay's apply path
-(`NFSC_TEST_SET="5800:frame_rate=N"`), runs: Original, switched to 60 and to 120 at race field 5800, and 60/120 from the
-start; present trace: 0 back / 0 ahead pictures after the switch; no crash or hang; step dumps every 50 steps.
-Step-written words equal except those the runs at 60/120 from the start also change, and 533 words at the one step 3150
-(both switches the same): the picture double buffer 0x8012f000-0x80130fff and interrupt scratch 0x8010ddxx, gone at the
-next dumps. No fix needed.
+- Tournaments to the end, split screen, the link cable, replays at 60 fps, every track and car.
+- Police scenes (fined, arrested) and police cars at 60 and 120 fps. Only the general rules for jumps cover them.
+- Pacing on a 60 Hz screen.
+- The sound while loading at 4x and 8x, by ear.

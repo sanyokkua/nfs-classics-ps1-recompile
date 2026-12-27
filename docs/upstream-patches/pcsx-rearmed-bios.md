@@ -10,14 +10,14 @@
 - Behaviour checked against the kernel description in psx-spx ([Kernel (BIOS)](https://psx-spx.consoledev.net/kernelbios/)).
 
 The derived file stays GPL-2.0-or-later (its header says so); the new files around it (`runtime/bios/psx_bios_hooks.h`,
-`runtime/bios/CMakeLists.txt`, `tests/bios_test.c`) are GPL-3.0-or-later. The combined runtime is GPL-3.0-or-later.
+`runtime/bios/psx_threads.c`, `runtime/bios/psx_threads.h`, `runtime/bios/CMakeLists.txt`, `tests/bios_test.c`) are GPL-3.0-or-later. The combined runtime is GPL-3.0-or-later.
 
 ## What was taken
 
 The kernel RAM layout (table of tables at 0x100, ExCB/PCB/TCB/EvCB, A0/B0/C0 tables with trap entries, fixed kernel
 variables), the default interrupt chains and their handlers (`hleExc*`), events, the heap, CD init/remove, pad and card
-low-level functions, the "bu" file functions, the exception handler. Only the calls the port needs are wired; the string,
-stdio, thread, root-counter, Exec/Load and GPU DMA functions were left out.
+low-level functions, the "bu" file functions, the exception handler. Only the calls the games need are wired; the
+root-counter, Exec/Load and GPU DMA functions and most of stdio were left out.
 
 ## What was changed
 
@@ -46,10 +46,19 @@ stdio, thread, root-counter, Exec/Load and GPU DMA functions were left out.
    `DelDrv` (no-op, return 1; return values not verified against a real kernel). Any other unimplemented call logs
    `bios: unimplemented A0:xx` once and returns 0.
 
-## Added for Need for Speed II (2026-12-05)
+## Added for Need for Speed II
 
 Calls NFS1 never made, written after the same `psxbios.c` functions: A0 `atoi`/`atol` (10/11), `setjmp` (13; the
 matching `longjmp` is not wired, no game here calls it), `strcat` (15), `strcmp` (17), `strncmp` (18), `strcpy` (19),
 `strncpy` (1a), `strlen` (1b), `toupper` (25), `bzero` (28), `memcpy` (2a), `memset` (2b), `memchr` (2e), `rand` (2f),
 `printf` (3f, to stderr); B0 `putchar` (3d), `puts` (3f), `rename` (44), `delete` (45), `undelete` (46; memory-card
 directory frames, status 0xA0/0x50 as in `psxbios.c`), `GetC0Table` (56), `GetB0Table` (57).
+
+## Added for Need for Speed III and High Stakes
+
+A0 `strchr`/`index` (1e/1c), `strrchr`/`rindex` (1f/1d) and `strstr` (24), after the same `psxbios.c` functions.
+
+## Added for Porsche Unleashed
+
+Threads: B0 `OpenTh` (0e), `CloseTh` (0f) and `ChangeTh` (10), with the meaning they have in `psxbios.c`. Each PlayStation thread has its own C stack, a
+coroutine in `runtime/bios/psx_threads.c`; only `ChangeTh` switches, so the order of everything stays the console's.

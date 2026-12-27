@@ -46,19 +46,23 @@ void nfs2_set_fps60(int on)
 int nfs2_widescreen = 0;
 #define CAM_ROW_X 0x800bc324u
 static int32_t ws_saved[3];
+static int ws_scaled;   /* the row is scaled now: the settings menu can change nfs2_widescreen in between */
 
 static void ws_begin(void)
 {
-    if (!nfs2_widescreen || !in_race) return;
+    const int wide = nfs2_widescreen;
+    if (!wide || !in_race) return;
     for (int k = 0; k < 3; k++) {
         ws_saved[k] = RAMW(CAM_ROW_X + 4 * k);
-        RAMW(CAM_ROW_X + 4 * k) = (int32_t)hw_wide_x(ws_saved[k], nfs2_widescreen);
+        RAMW(CAM_ROW_X + 4 * k) = (int32_t)hw_wide_x(ws_saved[k], wide);
     }
+    ws_scaled = 1;
 }
 
 static void ws_end(void)
 {
-    if (!nfs2_widescreen || !in_race) return;
+    if (!ws_scaled) return;
+    ws_scaled = 0;
     for (int k = 0; k < 3; k++) RAMW(CAM_ROW_X + 4 * k) = ws_saved[k];
 }
 

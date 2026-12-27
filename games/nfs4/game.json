@@ -1,0 +1,31 @@
+{
+  "schema": 1,
+  "id": "nfs4",
+  "title": "Need for Speed High Stakes (PS1)",
+  "full_title": "Need for Speed: High Stakes (PS1)",
+  "prefix": "NFSC",
+  "bundle_id": "io.github.sanyokkua.nfs-classics-ps1.nfs4",
+  "category": "public.app-category.racing-games",
+  "ready": true,
+  "not_ready_message": "",
+  "serial": "SLUS-00826",
+  "edition": "USA (SLUS-00826)",
+  "boot_name": "SLUS_008.26",
+  "boot_sha1": "a2af9e9389d49ecffb20021857f295019bcfc73c",
+  "exe_name": "NFS4.EXE",
+  "exe_sha1": "a5e2f0c5c4a630dc627509ed541907e9cd97c3a9",
+  "overlays": {
+    "FRONT.BIN": "db9f8467d12000b49197a37cf6df7df68e0eff52"
+  },
+  "other_boot": [],
+  "icon": {
+    "file": "ZZZFE.VIV",
+    "member": "ztitle.psh",
+    "image": "back",
+    "crop": [128, 0, 256]
+  },
+  "frameworks": ["libSDL3.0.dylib"],
+  "copy": ["FRONT.BIN", "LICENSEA.DAT", "MOVIES", "NFS4.EXE", "SLUS_008.26", "SYSTEM.CNF"],
+  "data_files": ["Z*.AUD", "Z*.BIN", "Z*.BNK", "Z*.CAR", "Z*.COP", "Z*.DAT", "Z*.DCT", "Z*.ENG", "Z*.ENV", "Z*.FOG", "Z*.FRE", "Z*.GER", "Z*.GRP", "Z*.ITA", "Z*.KIL", "Z*.MET", "Z*.MIS", "Z*.PFN", "Z*.PSH", "Z*.QBE", "Z*.QCR", "Z*.QCS", "Z*.QDA", "Z*.QPS", "Z*.SPA", "Z*.SWE", "Z*.TRK", "Z*.TRN", "Z*.VIV", "*.cue", "SLUS_*"],
+  "space_needed_mb": 1700
+}

@@ -17,7 +17,7 @@ static const char *const k_wide_v[] = { "0", "1", "2" };
 static void apply_widescreen(int c, int at_start) { (void)at_start; nfs1_set_widescreen(c); }
 
 extern int nfs1_fps60;   /* hooks.c */
-static const char *const k_fps[] = { "Original (33 fps)", "60 fps (experimental)", "120 fps (experimental)" };
+static const char *const k_fps[] = { "Original (33 fps)", "60 fps", "120 fps" };
 static const char *const k_fps_v[] = { "0", "1", "2" };
 static void apply_fps(int c, int at_start) { (void)at_start; nfs1_fps60 = c; }
 
@@ -25,19 +25,31 @@ static void apply_fps(int c, int at_start) { (void)at_start; nfs1_fps60 = c; }
  * the same picture). */
 static void apply_skip_intro(int c, int at_start) { (void)at_start; hw_set_intro_skip(c ? 0x0008 : 0); }
 
-static const OverlayOption k_rows[] = {
-    { "Display", "Widescreen", "Races fill a 16:9 or 16:10 screen with a wider view (menus stay 4:3). The HUD and the rear-view mirror keep their 4:3 shape and place; the cockpit dashboard is widened at its outer edges (the Diablo's round air vents keep their shape).",
-      "Races: at once.", k_wide, 3, 0, 0, "widescreen", k_wide_v, apply_widescreen, 0, 0, 0, 0 },
-    { "Display", "Frame Rate", "60 and 120 fps are experimental: pacing can be uneven, Original is the tested mode. Original draws each step of the game (33 per second). 60 fps draws a picture every field, between the game's steps; 120 fps two (on a 120 Hz display with VSync on; elsewhere it is 60 fps). When the Mac falls behind it steps down (120 to 60 to Original) for a while. The race itself runs exactly as before. Measured on 2026-12-09 on a 120 Hz display: 60 fps held 60 pictures a second and 120 fps about 118.",
-      "Races: at once.", k_fps, 3, 0, 0, "frame_rate", k_fps_v, apply_fps, 0, 0, 0, 0 },
-    { "Game", "Fast Loading", "Reads files from the disc twice as fast (a race loads in about 10 s instead of 14 s).",
-      "Loading screens: at the next load.", k_onoff, 2, 1, 0, "fast_loading", k_onoff_v, apply_fast_load, 0, 0, 0, 0 },
-    { "Game", "Skip Intro Movies", "Skips the movies before the title screen (about 75 s). Movies later in the game play as usual.",
-      "At the next start.", k_onoff, 2, 0, 0, "skip_intro", k_onoff_v, apply_skip_intro, 0, 0, 0, 0 },
+static const OverlayRow k_rows[] = {
+    { .section = OV_GRAPHICS, .group = "This game", .label = "Widescreen",
+      .what = "Races fill a 16:9 or 16:10 screen with a wider view. Menus stay 4:3.",
+      .see = "Races, at once. The HUD and the mirror keep their shape; the dashboard is widened at its outer edges.",
+      .risk = "None.",
+      .choices = k_wide, .n = 3, .def = 0, .key = "NFSC_WIDESCREEN", .values = k_wide_v, .apply = apply_widescreen },
+    { .section = OV_GRAPHICS, .group = "This game", .label = "Frame Rate",
+      .what = "Original shows the game's own pictures, 33 pictures a second. 60 and 120 place cars and camera between the game's steps; the race itself runs as before.",
+      .see = "Motion in races, at once. 120 needs a 120 Hz screen with VSync on; elsewhere it is 60.",
+      .risk = "Experimental: motion can be uneven, and a Mac that falls behind steps down for a while.",
+      .choices = k_fps, .n = 3, .def = 0, .key = "NFSC_FRAME_RATE", .values = k_fps_v, .apply = apply_fps },
+    { .section = OV_TWEAKS, .group = "Loading", .label = "Fast Loading",
+      .what = "Reads files from the disc twice as fast.",
+      .see = "A race loads in about 10 s instead of 14 s.",
+      .risk = "None known.",
+      .choices = k_onoff, .n = 2, .def = 1, .key = "NFSC_FAST_LOADING", .values = k_onoff_v, .apply = apply_fast_load },
+    { .section = OV_TWEAKS, .group = "Loading", .label = "Skip Logo Movies",
+      .what = "Skips the movies before the title screen, about 75 s.",
+      .see = "At the next start.",
+      .risk = "None. Movies later in the game play as usual.",
+      .choices = k_onoff, .n = 2, .def = 0, .restart = 1, .key = "NFSC_SKIP_INTRO", .values = k_onoff_v, .apply = apply_skip_intro },
 };
 
 int main(int argc, char **argv) {
-    for (unsigned i = 0; i < sizeof k_rows / sizeof k_rows[0]; i++) host_add_option(&k_rows[i]);
+    for (unsigned i = 0; i < sizeof k_rows / sizeof k_rows[0]; i++) host_add_row(&k_rows[i]);
     host_set_negcon_gas(2);   /* NFS1 accelerates with the NeGcon's II (tested 2026-12-06; NFS II and III use I) */
     return host_main(argc, argv, "Need for Speed (PS1)");
 }

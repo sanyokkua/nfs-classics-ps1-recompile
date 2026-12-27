@@ -425,13 +425,13 @@ static int lockloss_test(void)
 
 /* Late host (play-test 2026-12-08, P3-1). Until 2026-12-08 a late field drew the newest step in the middle of the
  * series lagged by 3 steps (one picture 3 steps ahead, the next back): 141 out-of-line pictures in 1,400 fields with
- * 10 % of the fields late (headless, forced), 679 in 11,521 fields windowed at the owner's settings. Now the runtime's
+ * 10 % of the fields late (headless, forced), 679 in 11,521 fields windowed at the play-test settings. Now the runtime's
  * frame-rate plan (psx_hw.h hw_field_plan) decides each field: the mode in force (120, 60 or Original pacing: the CPU
  * and GPU at their real speed, every picture the game draws, unblended) and the pictures to draw (0 when the host is
  * late at 60: the last picture stays, never a picture from another time; no second picture while the step stands
  * still, as in the pause menu). The lag stays 3.6 steps while the 120 row is selected, whatever the mode in force: it
  * never switches per field with the lock (that moved the shown time 0.6 steps back and forth, 29 switches in the
- * owner-settings run). No picture is drawn behind the one before it (after Original pacing the lagged series waits,
+ * play-settings run). No picture is drawn behind the one before it (after Original pacing the lagged series waits,
  * repeating, until it passes the last picture shown). */
 static void policy_reset(void) { last_shown = -1e9; }
 
@@ -644,3 +644,8 @@ void f_800729dc(void)
                 RAMW(v + 4), RAMW(v + 8), RAMW(v + 12), RAMW(v + 16), RAMW(v + 20), RAMW(v + 24), RAMW(v + 28),
                 RAMW(v + 32), RAMW(v + 36), RAMW(v + 40), RAMW(v + 44));
 }
+
+/* Precise vertices: near polygons (road, walls, fences) are cut into smaller ones by 0x800b1168 and 0x800b3c18. They take
+ * the corners to view space enlarged four times, halve the edges there (0x800b084c) and project the new corners. */
+void f_800b1168(void) { hw_precise_enlarged(4, rec_800b1168); }
+void f_800b3c18(void) { hw_precise_enlarged(4, rec_800b3c18); }

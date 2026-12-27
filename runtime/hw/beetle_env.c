@@ -7,8 +7,10 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/stat.h>
 #include <time.h>
+#include <unistd.h>
 
 #include "beetle_psx_globals.h"
 #include "osd_message.h"
@@ -209,27 +211,44 @@ void subq_generate_checksum(uint8_t *q)
     q[0xB] = (uint8_t)crc;
 }
 
-/* ---- file streams (memory cards) on stdio ---- */
-struct RFILE { FILE *f; };
+/* ---- file streams (memory cards) on stdio ----
+ * A file is written as <path>.new and takes its place when it is complete, so a full disk or a crash leaves the old card. */
+struct RFILE { FILE *f; char *path, *part; bool bad; };
+static bool card_failed;
+bool card_file_failed(void) { return card_failed; }   /* the last write; hw.c tries again */
 
 RFILE *filestream_open(const char *path, unsigned mode, unsigned hints)
 {
     RFILE *s;
-    FILE *f;
+    const bool write = (mode & RETRO_VFS_FILE_ACCESS_WRITE) != 0;
     (void)hints;
-    f = fopen(path, (mode & RETRO_VFS_FILE_ACCESS_WRITE) ? "wb" : "rb");
-    if (!f) return NULL;
-    s = (RFILE *)malloc(sizeof *s);
-    if (!s) { fclose(f); return NULL; }
-    s->f = f;
+    if (write) card_failed = true;                     /* until it is closed without a fault */
+    s = (RFILE *)calloc(1, sizeof *s);
+    if (!s) return NULL;
+    if (write && (!(s->path = strdup(path)) || asprintf(&s->part, "%s.new", path) < 0)) s->part = NULL;
+    if (!write || s->part) s->f = fopen(write ? s->part : path, write ? "wb" : "rb");
+    if (!s->f) { free(s->path); free(s->part); free(s); return NULL; }
     return s;
 }
 int64_t filestream_read(RFILE *s, void *data, int64_t len) { return (int64_t)fread(data, 1, (size_t)len, s->f); }
-int64_t filestream_write(RFILE *s, const void *data, int64_t len) { return (int64_t)fwrite(data, 1, (size_t)len, s->f); }
+int64_t filestream_write(RFILE *s, const void *data, int64_t len) 
+{
+    const int64_t n = (int64_t)fwrite(data, 1, (size_t)len, s->f);
+    if (n != len) s->bad = true;
+    return n;
+}
 int filestream_close(RFILE *s)
 {
-    int r = fclose(s->f);
-    free(s);
+    int r = 0;
+    if (s->part && (fflush(s->f) != 0 || fsync(fileno(s->f)) != 0)) s->bad = true;
+    if (fclose(s->f) != 0) s->bad = true;
+    if (s->part) {
+        if (!s->bad && rename(s->part, s->path) != 0) s->bad = true;
+        if (s->bad) unlink(s->part);
+        card_failed = s->bad;
+    }
+    if (s->bad) r = -1;
+    free(s->path); free(s->part); free(s);
     return r;
 }
 bool filestream_exists(const char *path)

@@ -1,0 +1,28 @@
+{
+  "schema": 1,
+  "id": "nfs3",
+  "title": "Need for Speed III (PS1)",
+  "full_title": "Need for Speed III: Hot Pursuit (PS1)",
+  "prefix": "NFSC",
+  "bundle_id": "io.github.sanyokkua.nfs-classics-ps1.nfs3",
+  "category": "public.app-category.racing-games",
+  "ready": true,
+  "not_ready_message": "",
+  "serial": "SLUS-00620",
+  "edition": "USA (SLUS-00620)",
+  "exe_name": "SLUS_006.20",
+  "exe_sha1": "ef3c954325c7942d72d8e802662c2828e8fcc1ba",
+  "overlays": {
+    "FRONT.BIN": "c417a32bfb49b4b3acd652a7621c9b47402fb8c4"
+  },
+  "other_boot": [],
+  "icon": {
+    "file": "ZZTITLE.PSH",
+    "image": "back",
+    "crop": [168, 28, 176]
+  },
+  "frameworks": ["libSDL3.0.dylib"],
+  "copy": ["FRONT.BIN", "LICENSEA.DAT", "MOVIES", "SLUS_006.20", "SYSTEM.CNF"],
+  "data_files": ["Z*.BIN", "Z*.BNK", "Z*.CCM", "Z*.CLR", "Z*.COL", "Z*.COP", "Z*.DAT", "Z*.DPQ", "Z*.ENG", "Z*.FRE", "Z*.GEO", "Z*.GER", "Z*.HRZ", "Z*.IDX", "Z*.ITA", "Z*.MAP", "Z*.MET", "Z*.MUS", "Z*.PFN", "Z*.PSH", "Z*.QAL", "Z*.QAS", "Z*.QBE", "Z*.QDA", "Z*.QPS", "Z*.QSL", "Z*.QSS", "Z*.QTS", "Z*.SHW", "Z*.SJH", "Z*.SPA", "Z*.SWE", "Z*.TRJ", "Z*.TRK", "Z*.TRM", "Z*.VIS", "Z*.VIV", "*.cue", "SLUS_*"],
+  "space_needed_mb": 1300
+}

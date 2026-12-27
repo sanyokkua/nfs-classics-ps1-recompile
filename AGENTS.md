@@ -1,74 +1,90 @@
-# AGENTS.md: Need for Speed Classics PS1 for Mac
+# AGENTS.md: Need for Speed Classics PS1 (PlayStation) for Mac
 
-Guide for coding agents. Players' guide: [README.md](README.md).
+Instructions for AI agents and developers. Players: see [README.md](README.md).
 
-## What this repo is
+## This port
 
-Five PlayStation *Need for Speed* games as native Apple Silicon macOS apps, made by **static recompilation**: an own
-recompiler (`recomp/psxrecomp.py`, MIPS R3000A to C) plus a runtime that replaces the console (Beetle PSX hardware,
-SwanStation Vulkan renderer on MoltenVK, a high-level BIOS, SDL3, a Dear ImGui settings overlay). Players supply their
-own disc: the DMG holds an installer and a kit, no game code and no game data. The installer checks the disc by SHA-1,
-recompiles, compiles with the Command Line Tools clang and assembles the app. License GPL-3.0-or-later.
-
-Made with the [porting kit](https://github.com/sanyokkua/porting-kit) (docs: `docs/platforms/ps1.md`,
-`docs/games/nfs1-ps1.md` .. `nfs5-ps1.md`, `docs/process.md`, `docs/agent-workflow.md`). The PC versions of the same
-games: [nfs-classics-pc-recompile](https://github.com/sanyokkua/nfs-classics-pc-recompile).
-
-## Status (v0.1.0, 2026-12-09)
-
-| Game id | Game | Disc | Status |
-|---|---|---|---|
-| nfs1 | Road & Track Presents: The Need for Speed | SLUS-00204 | playable at Original |
-| nfs2 | Need for Speed II | SLUS-00276 | playable at Original |
-| nfs3 | Need for Speed III: Hot Pursuit | SLUS-00620 | playable at Original |
-| nfs4 | Need for Speed: High Stakes | SLUS-00826 | playable at Original |
-| nfs5 | Need for Speed: Porsche Unleashed | SLUS-01104 | playable at Original; small visual problems; 120 fps often about 80 |
-
-60 and 120 fps are experimental in every game (pacing can be uneven); Original is the tested default. App names end in
-"(PS1)" (for example `Need for Speed Porsche Unleashed (PS1)`), so they do not clash with the PC ports.
-
-## Layout
-
-| Folder | What |
+| | |
 |---|---|
-| `recomp/` | psxrecomp, the recompiler (Python) |
-| `runtime/` | the runtime: CPU support, `hw/` (Beetle PSX glue), `bios/` (HLE BIOS), `host/` (the Mac app), `render/swan/` |
-| `games/<id>/` | per game: `disc.json` (disc check), `recomp.json`, `hooks.c`, `main.c` (settings rows), `tests/` |
-| `installer/`, `mac/` | the installer app and the scripts it runs on the player's Mac |
-| `overlay/` | the settings menu (Dear ImGui) |
-| `tools/` | kit, DMG, `publish_check.sh`, `smoke.sh` |
-| `tests/` | unit tests, `determinism.sh`, `dmg_no_game_code.sh` |
-| `docs/` | `PORTING-nfs<N>.md`, `RESEARCH-nfs<N>.md`, `settings-audit.md`, `upstream-patches/`, `dmg/` |
-| `thirdparty/` | vendored Beetle PSX and SwanStation files (nothing is fetched at build time) |
+| Game ids | `nfs1`, `nfs2`, `nfs3`, `nfs4`, `nfs5` (the folders in `games/`) |
+| Platform, engine | PlayStation; `nfs1` EA ORIGAMI, `nfs2` to `nfs4` EA Seattle NFS II, `nfs5` Eden Studios |
+| Version, state | see `VERSION`; playable, partly tested (see the README) |
+| Default branch | `main` |
+| Variables | `NFSC_*` |
+| Sibling ports | the PC versions of the same games: `nfs-classics-pc-recompile` |
+| GitHub description | Need for Speed Classics PS1 (PlayStation) as a native Apple Silicon Mac app. Unofficial, no game files. |
+| GitHub topics | `macos` `apple-silicon` `static-recompilation` `recompilation` `game-port` `ps1` `playstation` `need-for-speed` `nfs` `metal` |
 
-## Build, test, DMG
+## Read before you work
+
+1. [docs/README.md](docs/README.md): all documents. Always read the notes of the game you work on (`docs/games/<id>.md`): disc,
+   traps, addresses.
+2. [docs/troubleshooting.md](docs/troubleshooting.md): what is known to be broken.
+3. [docs/development.md](docs/development.md): build, test, diagnostics. [docs/architecture.md](docs/architecture.md): how it works.
+4. For the cause and evidence of a fix: `docs/PORTING-<id>.md`. For a setting: `docs/settings-audit-<id>.md`.
+5. The porting kit (https://github.com/sanyokkua/porting-kit): `docs/shared-code.md`, `docs/documentation-standard.md`,
+   the files for this platform, engine and game in `docs/platforms/`, `docs/engines/` and `docs/games/`; when something fails,
+   `docs/top-issues.md` and `docs/pitfalls.md`.
+
+## Rules
+
+- No game code or data in any commit or release (discs, `.bin`/`.cue`, `SLUS_*`, `NFS4.EXE`, game files, `rec_*.c`).
+- No physics or gameplay change in the default. A setting may only make the game better; what cannot be proven is off by
+  default and marked experimental. Choices rise from left to right, the original first.
+- A change that can touch logic, clock, input or graphics commands: `tests/determinism.sh` must give the same result before
+  and after, and pictures at the same steps must match or each difference be explained.
+- Throwaway `HOME` for every run of a built game or the installer. Never touch real saves. Never run Windows
+  executables. Stop only your own processes, by id, never by name pattern.
+- Own code only: no code from other ports; ideas and facts may be used. Draw with Metal directly. Never use DuckStation
+  code of its newer licence, or code of the PolyForm-licensed project named psxrecomp.
+- Small commits on a feature branch. No push, tag, release or repository change without explicit approval, each time. No
+  attribution lines in commits.
+- Licence: see LICENSE, NOTICE and THIRD_PARTY_NOTICES.md; keep every licence and credit.
+
+## Shared code
+
+- The files listed in `kit.lock` are the porting kit's and are **never edited here**.
+- A shared fix goes into the kit first, with its test, then to all ports in batches (the kit's `tools/kit_sync.py pull`).
+  `tools/kit_check.py` stops a push or a DMG while a shared file differs.
+- This repo owns: `games/<id>/`, `installer/installer.json`, `docs/`, README, CHANGELOG, VERSION, licences and notices.
+- It also owns `runtime/`, `thirdparty/`, `mac/`, `tools/` and `tests/`, next to the kit's files in them.
+- A settings row or a runtime fix found in one game is checked in the other ported games.
+
+## Commands
+
+From the repo root; disc files go to an ignored folder. More: [docs/development.md](docs/development.md).
 
 ```sh
-brew install sdl3 molten-vk glslang cmake ninja vulkan-headers
-cmake -S . -B build -G Ninja -DNFSC_GAME=nfs1 -DNFSC_EXE=<SLUS_002.04 from your disc>
-cmake --build build && ./build/nfs1 --disc <disc.cue>
-./build/nfs1-headless <exe> <disc.cue> --frames 3000          # no window
-cmake -B build -DNFSC_TEST_DISC=<disc.cue> && (cd build && ctest)   # the gate, about 3 minutes
-tools/build_deps.sh                      # SDL3 built for macOS 15
-tools/make_dmg.sh                        # release DMG (clean committed sources); runs tests/dmg_no_game_code.sh
-NFSC_DEV_DMG=1 tools/make_dmg.sh         # dev DMG for this Mac (uncommitted sources allowed)
-tests/dmg_no_game_code.sh <dmg>          # the DMG holds no game code or data
-tools/publish_check.sh                   # before a push: no game files, nothing large, no secrets or local paths
+cmake -S . -B build -G Ninja -DNFSC_GAME=nfs1 -DNFSC_EXE=<SLUS_002.04>
+cmake --build build
+cmake -B build -DNFSC_TEST_DISC=<disc.cue> && ctest --test-dir build
+engine/ps1/tests/run.sh
+installer/test.sh
+/usr/bin/python3 -IB -m unittest discover -s tests -p 'test_*.py'
+tools/build_deps.sh && tools/make_dmg.sh                     # installer DMG, checked for game code
+python3 tools/kit_check.py .
+tools/publish_check.sh                                       # before every push
 ```
 
-`NFSC_GAME` is `nfs1` .. `nfs5`. `cpu_diff` (every recompiled function against the interpreter) is run by hand and takes
-hours. Diagnostics (env variables `NFSC_*`) are listed in README.md, "Build from source".
+## Traps
 
-## Working rules
+- Look at the pictures of a smoke run: a run can pass and still draw the wrong picture.
+- A headless run counts as progress only while it matches its reference: race state at equal steps (`NFSC_STEPDUMP`), the last picture and cycle count (`tests/determinism.sh`), captured pictures.
+- The game picks its loading picture by the clock: runs that differ in load timing part by some frames. Compare by race state.
+- A saved setting is also its variable: `NFSC_*` set by hand wins at the start.
+- Traps of one game go to its game notes.
 
-- Never commit game data, disc images, executables (`SLUS_*`, `NFS4.EXE`, `.exe`), `.bin`/`.cue` files or generated
-  recompiler output (`rec_*.c`). Run `tools/publish_check.sh` before every push.
-- Test in a throwaway `HOME`. Never touch real saves in `~/Library/Application Support/<game>/`; work on copies.
-- No physics or gameplay changes: the race must run as at Original (60/120 fps only place cars and camera between steps).
-- Never use DuckStation or psxrecomp (PolyForm) code. Vendored Beetle PSX, SwanStation and PCSX-ReARMed files keep their
-  licences and credits ([THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)).
-- Measure before claiming; verify a fix in the real app and say what is not verified. A fix that removes a feature is not a
-  fix.
-- Small commits on a branch. Push and release only with the owner's explicit OK, per action.
-- Write facts, not stories: absolute dates, no local paths, no private notes. New lessons go to the porting kit's docs.
-- A settings row or a game fix found in one game is checked in the other four.
+## Done means
+
+Go through this list before you say that a piece of work is done:
+
+- [ ] **Proven:** the problem was reproduced before the fix and is gone after it, at the reported place, in several runs. The evidence
+      is in `docs/PORTING-<id>.md`.
+- [ ] **Checked:** tests, `tools/kit_check.py` and `tools/publish_check.sh` pass.
+- [ ] **This repo's docs are right:** changelog, player guide, troubleshooting, game notes, settings audit, `.recomp*.json`; the
+      README only when a player notices the change. Which file for what: the kit's `docs/documentation-standard.md`, section 10.
+- [ ] **The porting kit has what you learned:** each finding and fix another port can use, in the kit's `docs/games/`,
+      `docs/engines/`, `docs/platforms/`, `docs/top-issues.md` or `docs/lessons-learned.md`. Do it now, not at the end of the project.
+- [ ] **Cleaned up:** your build folders, logs, captures, copies of game files, worktrees and merged branches are gone, and
+      `git status` is empty. Not yours, or not sure: leave it and say so. Never delete disc images, saves or recordings.
+- [ ] **Reported:** what was not checked, and which branches are not pushed.

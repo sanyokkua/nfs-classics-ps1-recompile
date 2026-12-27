@@ -13,8 +13,8 @@
   "targets": [
     "macOS"
   ],
-  "toolchain": "Own MIPS R3000A to C recompiler (recomp/psxrecomp.py)",
-  "approach": "Static recompilation of the PlayStation's MIPS R3000A program to C, with a runtime for the console's hardware (Beetle PSX, SwanStation Vulkan renderer on MoltenVK)",
+  "toolchain": "Own MIPS R3000A to C recompiler (engine/ps1/recomp/psxrecomp.py)",
+  "approach": "Static recompilation of the PlayStation's MIPS R3000A program to C, with a runtime for the console's hardware (Beetle PSX, own Metal renderer)",
   "started": "2026-12-04",
   "maintainers": [
     {
@@ -41,5 +41,5 @@
     "apple-silicon",
     "static-recompilation"
   ],
-  "notes": "macOS on Apple Silicon, USA disc only. Played by the owner at the Original frame rate; 60 and 120 fps are experimental (pacing can be uneven)."
+  "notes": "macOS on Apple Silicon, USA disc only. 0.2.0: Races were played; tournaments to the end and split screen are untested. 60 and 120 fps are experimental (pacing can be uneven)."
 }

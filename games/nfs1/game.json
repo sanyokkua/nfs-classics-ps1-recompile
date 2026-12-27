@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "id": "nfs1",
+  "title": "Need for Speed (PS1)",
+  "full_title": "Road & Track Presents: The Need for Speed (PS1)",
+  "prefix": "NFSC",
+  "bundle_id": "io.github.sanyokkua.nfs-classics-ps1.nfs1",
+  "category": "public.app-category.racing-games",
+  "ready": true,
+  "not_ready_message": "",
+  "serial": "SLUS-00204",
+  "edition": "USA (SLUS-00204, Original and Greatest Hits, Redump 14125)",
+  "exe_name": "SLUS_002.04",
+  "exe_sha1": "d8603521392560b763e03c2d1f77c276d14e3640",
+  "other_boot": ["SLES_002.23", "SLPS_003.27", "SLPS_010.24"],
+  "icon": {
+    "file": "ZTITLE.PSH",
+    "image": "lay3",
+    "crop": [0, 0, 240]
+  },
+  "frameworks": ["libSDL3.0.dylib"],
+  "copy": ["FRONT.CPE", "GSPEECH.VIV", "LICENSEA.DAT", "MOVIES", "SHOWCASE.CNK", "SLUS_002.04", "SPEECH.VIV", "SYSTEM.CNF"],
+  "data_files": ["Z*.CNK", "Z*.ENG", "Z*.FAM", "Z*.GER", "Z*.INF", "Z*.JAP", "Z*.LGS", "Z*.LGT", "Z*.PAD", "Z*.PFN", "Z*.PSH", "Z*.TRI", "Z*.VB", "Z*.VH", "Z*.VSM", "Z*.WSM", "*.cue", "SLUS_*"],
+  "space_needed_mb": 1500
+}

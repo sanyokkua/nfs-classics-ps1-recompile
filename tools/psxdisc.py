@@ -44,6 +44,8 @@ class Disc:
 
     def read(self, lba, size):
         out = bytearray()
+        if lba + (size + 2047) // 2048 > self.nsectors:
+            raise ValueError("the image ends before the file does")
         while len(out) < size:
             out += self.user(lba)
             lba += 1

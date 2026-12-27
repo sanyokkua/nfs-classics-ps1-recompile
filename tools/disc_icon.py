@@ -2,9 +2,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The app icon picture from the player's own disc (no game art ships in this repo or the DMG).
 
-    disc_icon.py <disc.cue|disc.bin> <games/<id>/disc.json> <out.png>
+    disc_icon.py <disc.cue|disc.bin> <games/<id>/game.json> <out.png>
 
-disc.json "icon": {"file": "<path on the disc>", "image": "<4-char entry name>", "crop": [x, y, size]}; with
+game.json "icon": {"file": "<path on the disc>", "image": "<4-char entry name>", "crop": [x, y, size]}; with
 "member": "<name>", the file is an EA "BIGF" archive (.VIV: big-endian count at 8, then per entry offset, size and a
 NUL-terminated name from byte 16) and the PSH is that member of it.
 A ".TIM" file (the PlayStation SDK picture: magic 0x10, flags (bit depth in bits 0-1, bit 3: a palette block), the

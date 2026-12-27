@@ -1,8 +1,8 @@
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 sanyokkua and contributors
 """Game names carry their platform: the PC and PS1 ports of the same game must not share an app name, a player folder
-(~/Library/Application Support/<title>/) or a bundle id. Checks this repo's titles (games/*/disc.json and the title the
-program uses), and, when the PC repo is found (NFS_OTHER_REPO, or ../nfs-classics-pc-recompile next to this repo), that no
-PS1 title equals a PC title and no two bundle ids are equal. Run: python3 tests/platform_names_test.py"""
+(~/Library/Application Support/<title>/) or a bundle id. Checks games/*/game.json, the title each program uses, the installer's
+list, and the PC repo when it is there (NFS_OTHER_REPO, or ../nfs-classics-pc-recompile).   python3 tests/platform_names_test.py"""
 import glob
 import json
 import os
@@ -12,61 +12,48 @@ import sys
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 
 
-def names(repo):
-    """{"platform", "titles": {id: [titles]}, "bundle": {id: bundle id}} of a PC or PS1 repo"""
-    pc = os.path.exists(os.path.join(repo, "games", "nfs1", "game.json"))
-    plist = open(os.path.join(repo, "mac", "assemble_app.sh")).read()
-    prefix = re.search(r"<key>CFBundleIdentifier</key><string>([^$<]+)\$ID</string>", plist).group(1)
-    titles, bundle = {}, {}
-    for d in sorted(glob.glob(os.path.join(repo, "games", "*", "game.json" if pc else "disc.json"))):
-        gid = os.path.basename(os.path.dirname(d))
-        m = json.load(open(d))
-        titles[gid] = [m["title"]] + ([m["full_title"]] if m.get("full_title") else [])
-        bundle[gid] = prefix + gid
-    return {"platform": "PC" if pc else "PS1", "titles": titles, "bundle": bundle}
+def load(repo):
+    out = []
+    for path in sorted(glob.glob(os.path.join(repo, "games", "*", "game.json"))):
+        with open(path, encoding="utf-8") as f:
+            out.append(json.load(f))
+    return out
 
 
-def program_title(gid):
-    """the title the game's program passes to the host (the player folder's name): host_main's in its main.c"""
-    m = re.search(r'host_main\(argc, argv, "([^"]*)"\)', open(os.path.join(ROOT, "games", gid, "main.c")).read())
-    return m.group(1) if m else None
+def text(*path):
+    with open(os.path.join(ROOT, *path), encoding="utf-8") as f:
+        return f.read()
 
 
 def main():
-    me = names(ROOT)
-    fails = []
-    suffix = " (%s)" % me["platform"]
-    seen = {}
-    for gid, ts in me["titles"].items():
-        for t in ts:
-            if not t.endswith(suffix):
-                fails.append("%s: %r does not end in %r" % (gid, t, suffix))
-        if ts[0] in seen:
-            fails.append("%s and %s share the title %r" % (seen[ts[0]], gid, ts[0]))
-        seen[ts[0]] = gid
-        if program_title(gid) != ts[0]:
-            fails.append("%s: the program's title %r is not disc.json's %r" % (gid, program_title(gid), ts[0]))
-    if len(set(me["bundle"].values())) != len(me["bundle"]):
-        fails.append("two games share a bundle id: %s" % me["bundle"])
-
+    mine, fails = load(ROOT), []
+    listed = {g["id"]: g for g in json.loads(text("installer", "installer.json"))["games"]}
+    for g in mine:
+        for t in (g["title"], g["full_title"]):
+            if not t.endswith(" (PS1)"):
+                fails.append("%s: %r does not end in ' (PS1)'" % (g["id"], t))
+        m = re.search(r'host_main\(argc, argv, "([^"]*)"\)', text("games", g["id"], "main.c"))
+        if not m or m.group(1) != g["title"]:
+            fails.append("%s: the program's title is not game.json's %r" % (g["id"], g["title"]))
+        entry = listed.get(g["id"], {})
+        for key in ("title", "bundle_id", "prefix", "space_needed_mb"):
+            if entry.get(key) != g[key]:
+                fails.append("%s: installer.json's %s is not game.json's" % (g["id"], key))
+        if entry and entry["legacy_install"]["sha1"] != g["exe_sha1"]:
+            fails.append("%s: installer.json's legacy_install is another program" % g["id"])
+    if len(listed) != len(mine):
+        fails.append("installer.json lists %d games of %d" % (len(listed), len(mine)))
     other = os.environ.get("NFS_OTHER_REPO") or os.path.join(ROOT, "..", "nfs-classics-pc-recompile")
-    if os.path.exists(os.path.join(other, "mac", "assemble_app.sh")):
-        them = names(other)
-        mine = {t for ts in me["titles"].values() for t in ts}
-        theirs = {t for ts in them["titles"].values() for t in ts}
-        for t in sorted(mine & theirs):
-            fails.append("%s and %s share the title %r" % (me["platform"], them["platform"], t))
-        ids = list(me["bundle"].values()) + list(them["bundle"].values())
-        if len(set(ids)) != len(ids):
-            fails.append("a bundle id is used twice: %s" % sorted(ids))
-        print("checked against the %s repo (%s)" % (them["platform"], os.path.normpath(other)))
-    else:
-        print("skipped: the other platform's repo is not there (set NFS_OTHER_REPO)")
-
+    theirs = load(other)
+    print("checked against %d games of the PC repo" % len(theirs) if theirs else "skipped: the PC repo is not there (set NFS_OTHER_REPO)")
+    for key in ("title", "bundle_id"):
+        used = [g[key] for g in mine + theirs if key in g]
+        if len(set(used)) != len(used):
+            fails.append("a %s is used twice: %s" % (key, sorted(used)))
     for f in fails:
         print("FAIL:", f)
-    print("%d games, %s" % (len(me["titles"]), "FAILED" if fails else "ok"))
-    return 1 if fails else 0
+    print("%d games, %s" % (len(mine), "FAILED" if fails else "ok"))
+    return 1 if fails or not mine else 0
 
 
 if __name__ == "__main__":

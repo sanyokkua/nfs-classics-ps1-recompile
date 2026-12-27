@@ -41,6 +41,8 @@ HwFieldPlan hw_field_plan(int row, int32_t step) { (void)row; (void)step; HwFiel
 HwFieldPlan hw_field_plan_now(void) { HwFieldPlan p = { 0, 1 }; return p; }
 void hw_picture_tag(double step, int kind) { (void)step; (void)kind; }
 int hw_precise_wanted(void) { return 0; }
+void hw_precise_enlarged(float scale, void (*fn)(void)) { (void)scale; fn(); }
+uint16_t hw_test_buttons;
 void hw_precise_vertex(uint32_t w, float x, float y, float z) { (void)w; (void)x; (void)y; (void)z; }
 uint8_t psx_ram[0x200000];
 uint8_t psx_scratch[0x400];

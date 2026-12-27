@@ -29,6 +29,7 @@ void hw_set_dither(int on);
 /* Intro skip: while a movie plays before the title screen, press these pad buttons (the game's own skip) now and
  * then; 0 = off. Any time. */
 void hw_set_intro_skip(uint16_t buttons);
+extern uint16_t hw_test_buttons;     /* tests: held in addition to the player's */
 void hw_set_cd_speed(int factor);    /* CD data reads at factor x the 2x drive (1 = real); XA/CD audio keep 1 */
 /* Widescreen modes. A camera whose X row (or projected X) is scaled by hw_wide_x has a view as wide as the mode; the
  * frames are then shown at that aspect. 16:9 is 3/4, 16:10 is 5/6 (= (4/3) / (16/10)). */
@@ -140,6 +141,11 @@ extern volatile int hw_host_late;   /* set by the host's pacing after each field
 const uint16_t *hw_gpu_vram(void);
 int  hw_precise_wanted(void);
 void hw_precise_vertex(uint32_t word, float x, float y, float w);
+/* What the GTE itself projects comes in through this one. */
+void hw_precise_projected(uint32_t word, float x, float y, float w);
+/* Runs fn, whose projections have a depth `scale` times that of the rest of the scene (a game that cuts near polygons
+ * enlarges them first, for exactness). Corners of one polygon come from both: without this its texture bends. */
+void hw_precise_enlarged(float scale, void (*fn)(void));
 
 /* I/O for physical addresses outside RAM and scratchpad (0x1F000000 expansion, 0x1F801000 registers, 0x1FC00000
  * BIOS ROM, 0xFFFE0130 cache control). size is 1, 2 or 4. */
