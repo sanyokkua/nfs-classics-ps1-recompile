@@ -12,6 +12,8 @@ The first five *Need for Speed* games of the PlayStation (1996 to 2000) as nativ
 
 **[Download](https://github.com/sanyokkua/nfs-classics-ps1-recompile/releases/latest)** · [Install](#install) · [Controls and settings](#controls-and-settings) · [Player guide](docs/player-guide.md) · [Problems?](docs/troubleshooting.md)
 
+More games ported to the Mac are on this site: **[Mac Game Ports](https://sanyokkua.github.io/porting-kit/)**
+
 > [!IMPORTANT]
 > This is an unofficial fan project, made in free time. No game files are included: you need your own copy of each game.
 
